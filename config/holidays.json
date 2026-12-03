@@ -1,0 +1,7 @@
+{
+  "_note": "Upcoming NSE equity trading holidays (YYYY-MM-DD). Past holidays are detected automatically from market data, and Yahoo's next-session time catches unlisted closures. Add the official 2027 list here once NSE publishes it (usually mid-December).",
+  "dates": {
+    "2026-12-25": "Christmas",
+    "2027-01-26": "Republic Day"
+  }
+}

@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>India Stock Scanner — Intraday &amp; Swing</title>
+  <meta name="color-scheme" content="light dark">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232a78d6'/%3E%3Cpath d='M6 21l6-6 5 4 9-10' stroke='white' stroke-width='3' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/css/app.css">
+  <script>
+    // apply saved theme before first paint
+    (function () { try { var t = localStorage.getItem('iss-theme'); if (t) document.documentElement.setAttribute('data-theme', t); } catch (e) {} })();
+  </script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-row">
+      <a class="brand" href="#/selection" aria-label="India Stock Scanner home">
+        <svg width="26" height="26" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="7" fill="var(--s1)"/><path d="M6 21l6-6 5 4 9-10" stroke="#fff" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <span>India Stock Scanner</span>
+      </a>
+      <div class="market-pill" id="marketPill" title="NSE market status (IST)">
+        <span class="dot"></span><span id="marketText">—</span><span class="clock" id="istClock"></span>
+      </div>
+      <div class="spacer"></div>
+      <div class="scan-status" id="scanStatus" aria-live="polite"></div>
+      <button class="btn" id="btnIntraday" title="Refresh 5-minute data for intraday signals">Refresh intraday</button>
+      <button class="btn btn-primary" id="btnScan" title="Refresh all data, analysis and predictions">Full refresh</button>
+      <button class="icon-btn" id="btnTheme" title="Switch light / dark theme" aria-label="Switch theme">◐</button>
+    </div>
+    <nav class="tabs" id="tabs" aria-label="Sections">
+      <a href="#/selection" data-route="selection">Stock selection</a>
+      <a href="#/trades" data-route="trades">Today's trades</a>
+      <a href="#/dashboard" data-route="dashboard">Dashboard</a>
+      <a href="#/today" data-route="today">Intraday</a>
+      <a href="#/tomorrow" data-route="tomorrow">Tomorrow</a>
+      <a href="#/swing" data-route="swing">Swing trades</a>
+      <a href="#/screener" data-route="screener">Screener</a>
+      <a href="#/lab" data-route="lab">Strategy lab</a>
+      <a href="#/accuracy" data-route="accuracy">Accuracy</a>
+      <a href="#/settings" data-route="settings">Settings</a>
+      <form class="search" id="searchForm" role="search">
+        <input id="searchInput" list="symbolList" placeholder="Search symbol, e.g. RELIANCE" autocomplete="off" aria-label="Search stock">
+        <datalist id="symbolList"></datalist>
+      </form>
+    </nav>
+    <div class="progress" id="progressBar" hidden><div></div></div>
+  </header>
+
+  <main id="app" class="container" tabindex="-1">
+    <div class="empty-state">Loading…</div>
+  </main>
+
+  <footer class="footer container">
+    <p><strong>Important:</strong> This tool is for education and research. It is not investment advice and is not from a SEBI-registered adviser. Markets are risky; no strategy or model guarantees profit, and past (backtested) performance does not guarantee future results. Always use a stop-loss, size positions small, and paper-trade before using real money.</p>
+    <p class="muted">Data: Yahoo Finance (may be delayed) · Stock lists: NSE India · Charts: <a href="https://www.tradingview.com/" target="_blank" rel="noopener">TradingView Lightweight Charts™</a></p>
+  </footer>
+
+  <div class="tooltip" id="tooltip" role="tooltip" hidden></div>
+  <div class="toasts" id="toasts" aria-live="assertive"></div>
+  <script src="/vendor/lightweight-charts.js"></script>
+  <script type="module" src="/js/app.js"></script>
+</body>
+</html>

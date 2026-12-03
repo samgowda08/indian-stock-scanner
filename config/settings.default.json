@@ -1,0 +1,15 @@
+{
+  "universe": "ALL",
+  "capital": 100000,
+  "riskPerTradePct": 1,
+  "swingCostPct": 0.35,
+  "intradayCostPct": 0.15,
+  "minPrice": 50,
+  "swingMinValueCr": 5,
+  "intradayMinValueCr": 25,
+  "intradayCount": 120,
+  "historyYears": 5,
+  "autoRefreshMin": 5,
+  "concurrency": 6,
+  "intradayLeverage": 5
+}

@@ -1,0 +1,18 @@
+{
+  "name": "india-stock-scanner",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "NSE intraday & swing stock scanner: technical analysis, backtested strategies, next-session predictions.",
+  "scripts": {
+    "start": "node src/server.js",
+    "scan": "node src/cli.js scan",
+    "test": "node --test test/"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "lightweight-charts": "5.3.0"
+  }
+}
