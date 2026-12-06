@@ -135,6 +135,11 @@ export async function applySwingChecks(buys, { aggByKey, store, settings, today,
       ? replayDays({ candles: d.candles, beforeDate: today, side: row.side, entry: row.entry, stop: row.stop, hold: holdBars, costPct: settings.swingCostPct })
       : { error: 'No daily history.' };
     const j = judgeSwing({ row, evidence, facts, events, eventsAvailable: simulate || eventsAvailable, today, holdBars, replay });
+    const ps = protectSize(row.entry, row.stop, settings);
+    if (!(ps.qty >= 1)) {
+      j.checks.push({ level: 'stop', text: `Not even 1 share fits your risk budget: one share risks ₹${Math.round(Math.abs(row.entry - row.stop))}, more than ${ps.riskPct || PROTECT_RISK_PCT}% of your ₹${settings.capital} capital.` });
+      j.verdict = 'RESEARCH';
+    }
     const enriched = {
       ...row, checks: j.checks, timeMachine: replay, holdBars,
       protect: protectSize(row.entry, row.stop, settings),

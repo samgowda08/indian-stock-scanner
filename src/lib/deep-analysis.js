@@ -150,6 +150,13 @@ export async function analyzeDeep(symbol, { store, results, settings, offline = 
   if (stockDeals.length) cautions.push(`Big deals: ${stockDeals.map((x) => `${x.client} ${x.side === 'BUY' ? 'bought' : 'sold'} (${x.kind}, ${x.date})`).join('; ')}.`);
 
   const verdict = combine(components, vetoes, { tmAvgR: swingTm.error ? null : swingTm.avgR });
+  // a BUY must be affordable at the capital-protection risk: never tell anyone to "buy 0 shares"
+  if (verdict.stance === 'BUY' && !(size.qty >= 1)) {
+    const budget = Math.round((settings.capital * size.riskPct) / 100);
+    verdict.stance = 'WATCH';
+    verdict.headline = `Bullish, but too expensive for your risk budget: the stop is ₹${Math.round(stopDist)} a share and your ${size.riskPct}% risk is ₹${budget}, so not even 1 share fits`;
+    cautions.unshift(`Position too large for your capital: one share risks ₹${Math.round(stopDist)}, more than your ₹${budget} risk budget (${size.riskPct}% of ₹${settings.capital}). Skip it rather than oversize.`);
+  }
   const model = results.model?.horizons;
   const auc = (h) => (model?.[h]?.validation?.auc != null ? r2(model[h].validation.auc) : null);
 

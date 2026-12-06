@@ -361,3 +361,8 @@ test('deep picks: at most 2 BUY calls per sector, candidates start with the swin
     { s: 'WEAK', tr: { short: 'Up', medium: 'Down', long: 'Up' }, rs: 0.9, rt: 60, val: 50, close: 100, p5r: 0.99 }] };
   assert.deepEqual(deepCandidates(results, { swingMinValueCr: 10, minPrice: 20 }), ['PICK', 'LEAD']);
 });
+
+test('swing sizing: an unaffordable stop gives 0 shares (callers must not suggest it)', () => {
+  assert.equal(protectSize(8175.67, 7785.62, { capital: 30000, riskPerTradePct: 1 }).qty, 0); // ₹390 a share > ₹150 budget
+  assert.equal(protectSize(88.74, 83.87, { capital: 30000, riskPerTradePct: 1 }).qty, 30);
+});
