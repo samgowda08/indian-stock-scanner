@@ -274,3 +274,13 @@ svg.viz .axis { stroke: var(--axis); stroke-width: 1; }
 .check-news { margin-top: 6px; }
 .check-news .note { margin-bottom: 6px; }
 .idea.blocked { opacity: .78; border-left-color: var(--muted); }
+
+/* Time Machine panel (stock page) */
+.tm-form { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: flex-end; margin: 8px 0 12px; }
+.tm-field { display: flex; flex-direction: column; gap: 3px; }
+.tm-field input { font: inherit; padding: 5px 8px; border-radius: 8px; border: 1px solid var(--border-strong); background: var(--surface); color: var(--ink); width: 120px; }
+.tm-verdict { margin: 4px 0 8px; font-size: 14px; }
+.tm-checks { margin: 8px 0; font-size: 13px; }
+.tm-checks li { padding: 3px 0; }
+.tm-checks li.lv-stop { color: var(--down); }
+.tm-checks li.lv-ok { color: var(--muted); }

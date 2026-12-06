@@ -105,3 +105,88 @@ test('news: only headlines that name the company count (no false event risk)', (
   assert.equal(mentions('Label maker gains', null, 'BEL'), false); // whole word only
   assert.equal(mentions('M&M shares jump', null, 'M&M'), true);
 });
+
+// ---- on-demand Time Machine with capital-protection checks
+import { lightPrep, stressRun } from '../src/lib/timemachine.js';
+import { judge, parseTime } from '../src/lib/idea-check.js';
+import { parseSecList, parseBan, intradayCharges } from '../src/lib/nse-lists.js';
+
+test('time machine: light prep gives the same odds as the full intraday prep', () => {
+  const a = replay(base), b = replay({ ...base, prep: lightPrep(bars) });
+  assert.deepEqual(a, b);
+  const s = replay({ ...base, withSamples: true });
+  assert.equal(s.samples.length, 10000);
+  assert.equal(JSON.stringify(s).includes('samples'), false); // never sent to the browser
+});
+
+test('stress run: all-loss and all-win samples give exact compounding', () => {
+  const loss = stressRun(new Float64Array([-1]), { riskPct: 1, trades: 20, runs: 50 });
+  assert.equal(loss.medianPct, Math.round((0.99 ** 20 - 1) * 1000) / 10); // -18.2%
+  assert.equal(loss.dd10, 100);
+  assert.equal(loss.streak4, 100);
+  const win = stressRun(new Float64Array([1]), { riskPct: 1, trades: 20, runs: 50 });
+  assert.equal(win.dd10, 0);
+  assert.ok(win.medianPct > 0);
+});
+
+test('news: results tag needs a real results event, not an opinion about earnings', () => {
+  const tag = (t) => parseFeed(`<rss><item><title>${t}</title><link>l</link><pubDate>Sun, 06 Dec 2026 08:00:00 GMT</pubDate></item></rss>`, Date.parse('2026-12-06T09:00:00Z'))[0].tags;
+  assert.deepEqual(tag('TCS Stock May Be Undervalued On Earnings Strength'), []);
+  assert.deepEqual(tag('Bharat Electronics Q2 results: net profit rises 12%'), ['results']);
+  assert.deepEqual(tag('Nestle India Q1 Results Today'), ['results']);
+  assert.deepEqual(tag('Infosys Q3 FY27 earnings beat estimates'), ['results']);
+  assert.deepEqual(tag('BEL board meeting on Dec 10 to consider results'), ['results']);
+  assert.deepEqual(tag('Revenue growth story intact, says analyst'), []);
+});
+
+test('NSE lists: series, band and F&O ban parsing', () => {
+  const sec = parseSecList('Symbol,Series,Security Name,Band,Remarks\nAGASTYAEN,BE,"AGASTYA ENERGY, LTD",2,"-"\nBEL,EQ,BHARAT ELECTRONICS LIMITED,No Band,"-"\nXYZ,BE,X,5,"-"\nXYZ,EQ,X,20,"-"\n');
+  assert.deepEqual(sec.get('AGASTYAEN'), { series: 'BE', band: 2 });
+  assert.deepEqual(sec.get('BEL'), { series: 'EQ', band: null });
+  assert.deepEqual(sec.get('XYZ'), { series: 'EQ', band: 20 }); // the EQ row wins
+  const ban = parseBan('Securities in Ban For Trade Date 07-DEC-2026:\n1,AMBUJACEM\n2,KAYNES\n');
+  assert.equal(ban.date, '07-DEC-2026');
+  assert.ok(ban.symbols.has('KAYNES') && !ban.symbols.has('BEL'));
+});
+
+test('charges: NSE intraday statutory charges on a ₹1,00,000 round trip', () => {
+  const c = intradayCharges(500, 200); // ₹1,00,000 each way
+  assert.equal(c.brokerage, 40);     // ₹20 cap per order
+  assert.equal(c.stt, 25);           // 0.025% sell side
+  assert.equal(c.txn, 5.94);         // 0.00297% × 2
+  assert.equal(c.stamp, 3);          // 0.003% buy side
+  assert.equal(c.gst, 8.31);         // 18% on 40 + 5.94 + 0.2
+  assert.equal(c.total, 82.45);
+  assert.equal(intradayCharges(500, 0), null);
+});
+
+test('judge: capital-protection verdicts', () => {
+  const good = {
+    symbol: 'BEL', side: 1, entry: 427, stopPx: 423.6, entryMin: 600, prevClose: 424, qty: 147, riskPerShare: 3.4,
+    tm: { avgR: 0.2, stopFirst: 35, sessions: 60 }, stress: { dd10: 5, trades: 20, riskPct: 0.5 },
+    facts: { listAvailable: true, listing: { series: 'EQ', band: null }, banAvailable: true, inBan: false },
+    charges: intradayCharges(427, 147), liquidity: { medianValue: 4e7 }, news: { eventRisk: null }, settings: { allowShort: true, blockedSymbols: '' },
+  };
+  assert.equal(judge(good).verdict, 'FAVOURABLE');
+  const v = (o) => judge({ ...good, ...o });
+  assert.equal(v({ tm: { ...good.tm, avgR: -0.01 } }).verdict, 'SKIP');
+  assert.equal(v({ tm: { error: 'Only 5 full past sessions (needs 20).' } }).verdict, 'SKIP');
+  assert.equal(v({ tm: { ...good.tm, avgR: 0.05 } }).verdict, 'MARGINAL');
+  assert.equal(v({ facts: { ...good.facts, listing: { series: 'BE', band: 5 } } }).verdict, 'SKIP');
+  assert.equal(v({ facts: { ...good.facts, listing: { series: 'EQ', band: 5 } } }).verdict, 'SKIP');   // can lock at circuit
+  assert.equal(v({ facts: { ...good.facts, listing: { series: 'EQ', band: 20 } } }).verdict, 'MARGINAL');
+  assert.equal(v({ facts: { ...good.facts, listing: { series: 'EQ', band: 20 } }, entry: 520, stopPx: 515 }).verdict, 'SKIP'); // beyond +20% limit
+  assert.equal(v({ facts: { ...good.facts, inBan: true } }).verdict, 'SKIP');
+  assert.equal(v({ news: { eventRisk: 'results news in the last 24 h' } }).verdict, 'SKIP');
+  assert.equal(v({ entryMin: 15 * 60 }).verdict, 'SKIP');
+  assert.equal(v({ entryMin: 9 * 60 + 20 }).verdict, 'MARGINAL');
+  assert.equal(v({ riskPerShare: 0.5 }).verdict, 'SKIP');       // stop smaller than 3× charges per share
+  assert.equal(v({ qty: 0, charges: null }).verdict, 'SKIP');
+  assert.equal(v({ liquidity: { medianValue: 2e5 } }).verdict, 'SKIP'); // order is a big slice of a candle
+  assert.equal(v({ side: -1, stopPx: 430.4, settings: { allowShort: false } }).verdict, 'SKIP');
+  assert.equal(v({ stress: { ...good.stress, dd10: 25 } }).verdict, 'MARGINAL');
+  assert.equal(v({ settings: { ...good.settings, riskPerTradePct: 1 } }).verdict, 'FAVOURABLE'); // informational only
+  assert.equal(v({ entry: 470, stopPx: 466.6 }).verdict, 'SKIP'); // 10.8% from the previous close
+  assert.equal(parseTime('10:07'), 605);
+  assert.equal(parseTime('bad'), null);
+});

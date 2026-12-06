@@ -7,6 +7,8 @@
 // Exit rule simulated = the app's tested rule: stop-loss, otherwise square off at 15:15.
 // A candle that touches the stop is counted as stopped even if it also reached an objective.
 
+import { istDate, istMinutes } from './util.js';
+
 export const SEED = 19, REPLAYS = 10000, WINDOW = 2, FLAT_MIN = 15 * 60 + 15;
 const MIN_SESSIONS = 20, MIN_SLOT = 20, MIN_BARS = 70; // NSE: 75 five-minute candles a full session
 
@@ -53,7 +55,7 @@ const pct = (sorted, q) => sorted[Math.min(sorted.length - 1, Math.max(0, Math.r
  * Replay one intraday trade. entryMin = IST minute of the candle whose OPEN is the entry.
  * Returns null (with a reason) when there is not enough clean history to be fair.
  */
-export function replay({ prep, date, entryMin, side, entry, stop, costPct = 0.15, replays = REPLAYS, seed = SEED, window = WINDOW, flatMin = FLAT_MIN }) {
+export function replay({ prep, date, entryMin, side, entry, stop, costPct = 0.15, replays = REPLAYS, seed = SEED, window = WINDOW, flatMin = FLAT_MIN, withSamples = false }) {
   const risk = side * (entry - stop);
   if (!(risk > 0) || !(entry > 0)) return { error: 'The stop is on the wrong side of the entry.' };
   if (entryMin >= flatMin) return { error: 'The entry is after the 15:15 square-off.' };
@@ -95,13 +97,15 @@ export function replay({ prep, date, entryMin, side, entry, stop, costPct = 0.15
   const sortedExit = Array.from(exits).sort((a, b) => a - b);
   const avgR = sumR / replays;
   const p = (x) => Math.round((x / replays) * 1000) / 10;
-  return {
+  const out = {
     replays, seed, sessions, window, entryMin, flatMin,
     stopFirst: p(stopped), reach1R: p(hit1), reach2R: p(hit2), green: p(green),
     avgR: Math.round(avgR * 1000) / 1000,
     close: { p5: round2(pct(sortedExit, 0.05)), median: round2(pct(sortedExit, 0.5)), p95: round2(pct(sortedExit, 0.95)) },
     verdict: verdictFor(avgR),
   };
+  if (withSamples) Object.defineProperty(out, 'samples', { value: rs, enumerable: false }); // R of every replay, not serialised
+  return out;
 }
 const round2 = (x) => Math.round(x * 100) / 100;
 
@@ -121,4 +125,47 @@ export function ruleHistory(trades = []) {
     n, wins: trades.filter((t) => t.r > 0).length, stops: trades.filter((t) => t.reason === 'stop').length,
     avgR: Math.round((trades.reduce((s, t) => s + t.r, 0) / n) * 1000) / 1000,
   };
+}
+
+/** Only what the Time Machine needs from 5-minute candles (no indicators). */
+export function lightPrep(candles) {
+  const X = { o: [], h: [], l: [], c: [], mi: [] };
+  const sessions = [];
+  candles.forEach((b, i) => {
+    X.o.push(b.o); X.h.push(b.h); X.l.push(b.l); X.c.push(b.c); X.mi.push(istMinutes(b.t));
+    const d = istDate(b.t);
+    if (!sessions.length || sessions[sessions.length - 1].date !== d) sessions.push({ date: d, start: i, end: i });
+    else sessions[sessions.length - 1].end = i;
+  });
+  return { X, sessions };
+}
+
+/**
+ * "Last capital" stress test: take N trades in a row, each drawn from the replayed outcomes, risking
+ * riskPct of the CURRENT capital each time (compounding). How bad can a normal run of luck get?
+ */
+export function stressRun(samples, { riskPct = 1, trades = 20, runs = 5000, seed = SEED } = {}) {
+  if (!samples?.length) return null;
+  const rand = rng(seed + 1);
+  const ends = new Float64Array(runs);
+  let dd10 = 0, dd20 = 0, streak4 = 0;
+  for (let k = 0; k < runs; k++) {
+    let cap = 1, peak = 1, maxDd = 0, streak = 0, longest = 0;
+    for (let t = 0; t < trades; t++) {
+      const R = samples[Math.floor(rand() * samples.length)];
+      cap *= 1 + (riskPct / 100) * R;
+      peak = Math.max(peak, cap);
+      maxDd = Math.max(maxDd, 1 - cap / peak);
+      streak = R < 0 ? streak + 1 : 0;
+      longest = Math.max(longest, streak);
+    }
+    ends[k] = cap;
+    if (maxDd >= 0.1) dd10++;
+    if (maxDd >= 0.2) dd20++;
+    if (longest >= 4) streak4++;
+  }
+  const sorted = Array.from(ends).sort((a, b) => a - b);
+  const p = (x) => Math.round((x / runs) * 1000) / 10;
+  const chg = (q) => Math.round((pct(sorted, q) - 1) * 1000) / 10;
+  return { trades, runs, riskPct, medianPct: chg(0.5), worst5Pct: chg(0.05), best5Pct: chg(0.95), dd10: p(dd10), dd20: p(dd20), streak4: p(streak4) };
 }

@@ -13,12 +13,14 @@ const COOLDOWN_MS = 15 * 60e3; // after a 429 from Google, stop asking for a whi
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const TAGS = [
-  ['results', /\b(results?|earnings|q[1-4]\b|quarter(ly)?|net profit|revenue|ebitda|guidance)\b/i],
+  // an actual results event, not an opinion that mentions "earnings" (that wrongly raised event risk)
+  ['results', /\b(q[1-4](\s*fy\s*'?\d{2,4})?\s+(results?|earnings|profit|net profit|numbers)|quarterly (results|earnings|numbers)|(results?|earnings) (today|tomorrow|date|preview|beat|miss|announced|declared|on \w+day)|net profit (rises|falls|jumps|surges|drops|declines|up|down|grows|slumps|soars)|board meeting)\b/i],
   ['regulatory', /\b(sebi|penalt(y|ies)|probe|raid|enforcement directorate|\bed\b|fraud|investigation|show[- ]cause|court|ban)\b/i],
   ['corporate action', /\b(dividend|bonus|split|buy-?back|rights issue|record date)\b/i],
   ['deal', /\b(acqui(re|sition)|merger|stake|order (win|worth)|bags? .*order|contract|tie-?up|block deal|bulk deal)\b/i],
   ['rating', /\b(upgrade|downgrade|target price|rating|outperform|underperform|buy call|sell call)\b/i],
 ];
+const tagsFor = (title) => TAGS.filter(([, re]) => re.test(title)).map(([tag]) => tag);
 const EVENT_TAGS = new Set(['results', 'regulatory']);
 
 const unescape = (s) => s.replace(/<!\[CDATA\[|\]\]>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
@@ -56,7 +58,7 @@ export function parseFeed(xml, nowMs = Date.now(), { name = null, symbol = null 
     const t = Date.parse(field(raw, 'pubDate'));
     if (!title || !Number.isFinite(t)) continue;
     if ((name || symbol) && !mentions(title, name, symbol)) continue;
-    const tags = TAGS.filter(([, re]) => re.test(title)).map(([tag]) => tag);
+    const tags = tagsFor(title);
     items.push({ title, link: field(raw, 'link'), source, time: new Date(t).toISOString(), ageHours: Math.round((nowMs - t) / 36e5 * 10) / 10, tags });
   }
   return items.sort((a, b) => b.time.localeCompare(a.time));
@@ -98,7 +100,8 @@ export async function newsFor(pairs, { offline = false, nowMs = Date.now(), max 
 }
 
 function summarize(items, nowMs) {
-  const fresh = items.map((i) => ({ ...i, ageHours: Math.round((nowMs - Date.parse(i.time)) / 36e5 * 10) / 10 }));
+  // tags are recomputed from the headline so cached items follow the current rules
+  const fresh = items.map((i) => ({ ...i, tags: tagsFor(i.title), ageHours: Math.round((nowMs - Date.parse(i.time)) / 36e5 * 10) / 10 }));
   const event = fresh.find((i) => i.ageHours <= 24 && i.tags.some((t) => EVENT_TAGS.has(t)));
   return { items: fresh.slice(0, 5), eventRisk: event ? `${event.tags.find((t) => EVENT_TAGS.has(t))} news in the last 24 h` : null };
 }

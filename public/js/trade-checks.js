@@ -7,7 +7,7 @@ const hhmm = (m) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m %
 export function timeMachineBlock(tm) {
   if (!tm) return null;
   if (tm.error) return h('div', { class: 'check-box' }, h('strong', null, 'Time Machine: '), h('span', { class: 'muted' }, `not run — ${tm.error}`));
-  const hist = tm.history || { n: 0 };
+  const hist = tm.history;
   const tone = tm.avgR >= 0.05 ? 'good' : tm.avgR <= -0.05 ? 'bad' : '';
   return h('div', { class: `check-box ${tone}` },
     h('div', null, h('strong', null, `Time Machine: ${tm.verdict}`), h('span', { class: 'muted small' },
@@ -17,7 +17,7 @@ export function timeMachineBlock(tm) {
       h('span', null, h('b', null, fmt.r(tm.avgR)), ' average after costs')),
     h('div', { class: 'small muted' },
       `Price at the 15:15 exit: median ${fmt.inr(tm.close.median)}, 90% between ${fmt.inr(tm.close.p5)} and ${fmt.inr(tm.close.p95)}. `,
-      hist.n ? `Real record of this rule on this stock: fired ${hist.n}×, ${hist.wins} in profit, ${hist.stops} stopped, average ${fmt.r(hist.avgR)}.` : 'This rule has not fired on this stock in the cached history.',
+      !hist ? '' : hist.n ? `Real record of this rule on this stock: fired ${hist.n}×, ${hist.wins} in profit, ${hist.stops} stopped, average ${fmt.r(hist.avgR)}.` : 'This rule has not fired on this stock in the cached history.',
       ' A simulation of normal days, not a prediction.'));
 }
 const odd = (label, v) => h('span', null, h('b', null, `${fmt.num(v, 1)}%`), ` ${label}`);

@@ -3,6 +3,9 @@
 // whose track record is not losing.
 import { h, fmt, delta, dateLabel, istTime, outlookBadge, badge, gradeBadge, statusBadge, dataTable, symCell, sizePosition } from './util.js';
 import { timeMachineBlock, riskBlock, newsBlock, dealsCard } from './trade-checks.js';
+import { openInTimeMachine } from './timemachine-panel.js';
+
+const tmButton = (symbol, side, entry, stop) => (entry && stop ? h('div', { class: 'toolbar' }, h('button', { class: 'btn btn-sm', type: 'button', onclick: () => openInTimeMachine({ symbol, side, entry, stop }) }, 'Test in Time Machine →')) : null);
 
 const STATE_TEXT = {
   PRE: 'Market opens at 09:15. Below is the plan: which stocks to BUY or SHORT SELL if they trigger. No entries before 09:30 — the first 15 minutes form the opening range.',
@@ -109,7 +112,7 @@ function planCard(i, settings, state) {
       : [['Trigger', 'opening range', 'known at 09:30'], ['Stop', 'range midpoint', 'set at the signal', 'bad'], ['Last close', fmt.inr(i.close)], ['Pivot · R1 · S1', `${fmt.num(i.pivots.P)} · ${fmt.num(i.pivots.R1)} · ${fmt.num(i.pivots.S1)}`]])
     : [['Nearest trigger', fmt.inr(entry), i.distancePct != null ? `${fmt.pct(i.distancePct)} from ${fmt.inr(i.ltp)}` : null], ['Stop ≈', stop ? fmt.inr(stop) : 'at signal', null, 'bad'], ['VWAP', fmt.inr(i.vwap)], i.orh ? ['Opening range', `${fmt.num(i.orl)} – ${fmt.num(i.orh)}`] : null, stop ? qtyLine(entry, stop, settings) : null];
   const extra = isPlan ? [i.narrowCpr ? badge('Narrow CPR', 'info', 'Central pivot range is narrow: trend days are more likely') : null, i.compress ? badge('NR7 / inside bar', 'info', 'Compressed range: expansion likely') : null] : [];
-  return h('article', { class: `idea ${i.side === 1 ? 'buy' : 'short'} plan` }, head, what, levels(lv), evidence(i.evidence, extra, i.setup), newsBlock(i));
+  return h('article', { class: `idea ${i.side === 1 ? 'buy' : 'short'} plan` }, head, what, levels(lv), evidence(i.evidence, extra, i.setup), newsBlock(i), tmButton(i.symbol, i.side, entry, stop));
 }
 
 function ideaColumn(title, hint, items, render, empty) {

@@ -2,6 +2,7 @@
 import { h, fmt, delta, dateLabel, istTime, outlookBadge, badge, gradeBadge, sideBadge, statusBadge, dataTable, qtyCell, segmented } from './util.js';
 import { priceChart, equityChart, colors } from './charts.js';
 import { stockAssessments } from './signal-view.js';
+import { timeMachinePanel } from './timemachine-panel.js';
 
 let charts = [];
 const view = { tf: 'daily', ema: true, st: true, bb: false, strat: null };
@@ -274,6 +275,7 @@ export async function renderStock(app, symbol, R, state) {
     head,
     stockAssessments(R, row, d.series),
     h('div', { class: 'section' }, chartReview),
+    R.simulatedAt ? null : h('div', { class: 'section' }, timeMachinePanel(symbol, R, row, card)),
     R.simulatedAt ? null : h('div', {class:'section'}, filingsPanel(symbol, signal)),
     h('div', { class: 'grid g2 section' }, ...plans),
     h('div', { class: 'section' }, card('Chart', 'scroll to zoom · drag to pan · click a backtest row to show its trades', tbWrap, chartBox)),

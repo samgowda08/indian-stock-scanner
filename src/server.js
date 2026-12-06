@@ -32,6 +32,7 @@ import { loadAlertConfig, storeAlertConfig, configure, visibleConfig, sendAlert,
 import { TradingCalendar, loadHolidayConfig } from './lib/calendar.js';
 import { stockDetail } from './lib/detail.js';
 import { stockFilings } from './lib/filings.js';
+import { analyzeIdea, parseTime, OPEN as MKT_OPEN, OR_DONE, LAST_ENTRY } from './lib/idea-check.js';
 import { verifySnapshot } from './lib/exchange-closes.js';
 import { UNIVERSES } from './lib/universe.js';
 import { hasPassword, setPassword, isRemote, isLoggedIn, tryLogin, logout, LOGIN_PAGE } from './lib/auth.js';
@@ -315,6 +316,25 @@ async function handle(req, res) {
     const symbol = url.searchParams.get('symbol') || '';
     if (!SYMBOL_RE.test(symbol) || !results?.stocks.some(s => s.s === symbol)) return sendJson(req, res, { error:'Unknown stock' }, 404);
     return sendJson(req, res, await stockFilings(symbol));
+  }
+  if (p === '/api/timemachine' && req.method === 'GET') {
+    // on-demand Time Machine + capital-protection checks for any intraday idea (never places orders)
+    const q = url.searchParams;
+    const symbol = (q.get('symbol') || '').toUpperCase();
+    const row = SYMBOL_RE.test(symbol) ? results?.stocks.find((s) => s.s === symbol) : null;
+    if (!row) return sendJson(req, res, { error: 'Unknown stock' }, 404);
+    const c = await calendar();
+    const st = c.status(Date.now());
+    // the session the trade is for: today until 15:00 on a trading day, otherwise the next session
+    const liveToday = st.isTradingDay && st.minutes < LAST_ENTRY;
+    const date = liveToday ? st.date : c.nextTradingDay(st.date);
+    const nextCandle = Math.ceil((st.minutes + 1) / 5) * 5;
+    const defMin = liveToday && st.minutes >= MKT_OPEN ? Math.max(OR_DONE, nextCandle) : OR_DONE;
+    const entryMin = q.get('time') ? parseTime(q.get('time')) : defMin;
+    const out = await analyzeIdea({
+      symbol, name: row.n, side: Number(q.get('side')), entry: Number(q.get('entry')), stop: Number(q.get('stop')), entryMin, date, prevSession: c.prevTradingDay(date),
+    }, { store, settings: loadSettings() });
+    return sendJson(req, res, { ...out, session: { date, liveToday, phase: st.phase } }, out.error ? 400 : 200);
   }
   if (p === '/api/stock') {
     const sym = (url.searchParams.get('symbol') || '').toUpperCase();

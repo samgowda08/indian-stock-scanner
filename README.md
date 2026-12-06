@@ -117,6 +117,33 @@ Every ENTER NOW idea also gets these checks. The app **never places orders**.
 
 A replay (`--at`) shows no news or deals, so that nothing from after that moment leaks in.
 
+### Time Machine on any stock (stock page)
+
+Every stock page has a **Time Machine** panel for testing any intraday idea before risking money.
+Enter the side (BUY / SHORT SELL), entry, stop-loss and entry time. Every plan card on Today's trades
+has a **Test in Time Machine →** button that fills these in. The panel judges the trade the way a
+trader with the last of their capital should. One hard failure means **SKIP**, any warning means
+**MARGINAL**, and only a clean pass is **FAVOURABLE BY THE NUMBERS**.
+
+| Check | Hard SKIP when | Warning when |
+|---|---|---|
+| Time Machine (10,000 replays, no data from the trade day) | average < 0R after costs, or too little history to test | edge < +0.10R, stopped out > 45%, < 40 sessions |
+| Session | entry outside 09:15–15:00 | entry before 09:30 |
+| NSE series (`sec_list.csv`) | not EQ (BE/BZ trade-for-trade = delivery only, no intraday) | list unavailable |
+| Circuit band | band ≤ 5% (can lock, stop may not fill), or levels beyond the band | 10% / 20% band |
+| F&O ban list (`fo_secban.csv`) | stock in the ban period | — |
+| Price vs previous close | > 10% away | > 5% away |
+| News | results or regulatory headline < 24 h old | — |
+| Charges (STT, NSE, SEBI, stamp, GST, brokerage) | stop < 3× charges per share | stop < 5× charges per share |
+| Liquidity (median 5-min traded value) | order > 20% of a candle | order > 5% |
+| Run of luck (20 trades in a row) | — | > 20% of runs draw down 10% or more |
+| Shorts | switched off, or on your blocked list | always: cash shorts are intraday only, a failed buy-back goes to auction |
+
+Size and ticket use the **capital-protection size**: the lower of your risk setting and 0.5% of
+capital. The ticket is text only. The panel also shows charges for that size and the break-even
+move. Charges are estimated at NSE rates in force since Oct 2024; brokerage is assumed at ₹20 or
+0.03% per order, so check your contract note.
+
 ## Other pages
 
 **Paper trading** runs on the server after live market scans, including when the browser is closed.
