@@ -17,6 +17,9 @@ import { nseFacts, fiiDii } from './nse-lists.js';
 import { eventCalendar, protectSize, holdCalendarDays } from './swing-checks.js';
 import { latestDeals, dealsFor } from './deals.js';
 import { analyzeIdea } from './idea-check.js';
+import { breakoutPlan, breakoutRecord } from './breakout-record.js';
+import { preOpenBreakout } from '../../public/js/trade-evidence.js';
+import { rsiDivergence, fibLevels, chandelier, corporateActions } from './technicals-plus.js';
 
 const r2 = (x) => (Number.isFinite(x) ? Math.round(x * 100) / 100 : null);
 const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
@@ -27,7 +30,7 @@ export const SWING_HOLD_DAYS = 15;
  * components: [{ key, label, signal −1…+1 | null (unknown), weight, reading }]
  * vetoes: [text] → AVOID regardless of the score.
  */
-export function combine(components, vetoes = [], { tmAvgR = null } = {}) {
+export function combine(components, vetoes = [], { tmAvgR = null, record, blockers = [] } = {}) {
   const known = components.filter((c) => c.signal != null && Number.isFinite(c.signal));
   const wsum = known.reduce((s, c) => s + c.weight, 0);
   const score = wsum ? known.reduce((s, c) => s + c.weight * c.signal, 0) / wsum : 0;
@@ -38,9 +41,15 @@ export function combine(components, vetoes = [], { tmAvgR = null } = {}) {
   const strongNo = known.find((c) => (c.key === 'model' || c.key === 'timemachine' || c.key === 'news') && c.signal <= -0.6);
   let stance, headline;
   if (vetoes.length) { stance = 'AVOID'; headline = 'Avoid: a hard risk check fails'; }
-  else if (score >= 0.35 && agree >= 0.6 && (tmAvgR == null || tmAvgR >= 0) && !strongNo) { stance = 'BUY'; headline = 'Bullish: buy only on the breakout trigger'; }
+  else if (score >= 0.35 && agree >= 0.6 && !strongNo) {
+    const reason = blockers[0] || (!record?.pass && (record?.reasons?.[0] || 'Stock-specific breakout evidence is unavailable'))
+      || (!(Number.isFinite(tmAvgR) && tmAvgR >= 0) && 'The simulation lacks a non-negative net return')
+      || (coverage < 0.6 && 'Fewer than 60% of indicator readings are available');
+    stance = reason ? 'WATCH' : 'BUY';
+    headline = reason ? `Watch only. ${reason}.` : 'Conditional buy at the breakout trigger. Skip an opening gap above it.';
+  }
   else if (score >= 0.35 && strongNo) { stance = 'WATCH'; headline = `Leaning bullish, but ${strongNo.label.toLowerCase()} strongly disagrees: watch only`; }
-  else if (score >= 0.15) { stance = 'WATCH'; headline = 'Leaning bullish: watch, buy only if the trigger fires'; }
+  else if (score >= 0.15) { stance = 'WATCH'; headline = 'Watch only. Indicator agreement is too weak for an entry.'; }
   else if (score <= -0.3) { stance = 'AVOID'; headline = 'Bearish: avoid buying; if you hold it, tighten the stop or exit'; }
   else { stance = 'WAIT'; headline = 'No edge either way: wait'; }
   const confidence = vetoes.length ? 'High (risk check)' : coverage < 0.6 ? 'Low (missing data)'
@@ -58,17 +67,23 @@ const trendSignal = (tr) => {
 export async function analyzeDeep(symbol, { store, results, settings, offline = false, nowMs = Date.now(), calendar = null }) {
   const row = results?.stocks?.find((s) => s.s === symbol);
   if (!row) return { error: 'Unknown stock (not in the latest scan).' };
+  if (results.simulatedAt) return { error: 'Current news and financials cannot be used to grade a historical scan.' };
   const d = await store.load('d', symbol);
   if (!d?.candles?.length || d.candles.length < 60) return { error: 'Not enough daily history.' };
   const today = istParts(nowMs).date;
   // completed daily candles only: today's candle is dropped while the session is still running
-  const bars = results.plan?.partialToday ? d.candles.filter((b) => istDate(b.t) < today) : d.candles;
+  const basis = results.plan?.lastComplete;
+  const bars = d.candles.filter(b => istDate(b.t) <= basis);
+  if (bars.length < 60 || istDate(bars.at(-1).t) !== basis) return { error: 'Completed daily history is missing for this scan date.' };
   const H = bars.map((b) => b.h), L = bars.map((b) => b.l), C = bars.map((b) => b.c);
   const n = C.length;
-  const A = atr(H, L, C, 14)[n - 1], E20 = ema(C, 20)[n - 1], E50 = ema(C, 50)[n - 1], R14 = rsi(C, 14)[n - 1];
+  const atr14 = atr(H, L, C, 14), ema20 = ema(C, 20);
+  const A = atr14[n - 1], E20 = ema20[n - 1], E50 = ema(C, 50)[n - 1], R14 = rsi(C, 14)[n - 1];
   const close = C[n - 1], lastHigh = H[n - 1], lastLow = L[n - 1];
   const hi20 = Math.max(...H.slice(-20)), lo20 = Math.min(...L.slice(-20));
-  const nextSession = results.plan?.tomorrow?.date || addDays(today, 1);
+  const session = [results.plan.today, results.plan.tomorrow].find(s => s?.basis === basis && s.horizon === 'h1' && !s.provisional);
+  const nextSession = session?.date ?? null;
+  const isTodayPlan = session != null && session === results.plan.today;
 
   // ---- gather (each source optional; failures are reported, never silently "good")
   const [news, fund, facts, flows, deals, cal] = await Promise.all([
@@ -82,16 +97,15 @@ export async function analyzeDeep(symbol, { store, results, settings, offline = 
   const stockDeals = dealsFor(deals, symbol);
 
   // ---- swing plan: buy above the last day's high, stop 2 ATR below (≤ 10%), targets 2R/3R
-  const trigger = r2(Math.max(lastHigh, close) * 1.001);
-  const stopDist = Math.min(2 * A, trigger * 0.1);
-  const stop = r2(trigger - stopDist);
+  const { trigger, stopDist, stop } = breakoutPlan(bars.at(-1), A);
+  const record = breakoutRecord(bars, atr14, ema20, { costPct: settings.swingCostPct, hold: SWING_HOLD_DAYS });
   const swingTm = replayDays({ candles: bars, beforeDate: addDays(istDate(bars[n - 1].t), 1), side: 1, entry: trigger, stop, hold: SWING_HOLD_DAYS, costPct: settings.swingCostPct });
   const size = protectSize(trigger, stop, settings);
 
   // ---- intraday plan for the next session (same checks as the Time Machine panel)
   const side = E20 > E50 && close > E50 ? 1 : E20 < E50 && close < E50 ? -1 : 0;
   let intraday = null;
-  if (side) {
+  if (side && nextSession) {
     const lvl = side === 1 ? lastHigh : lastLow;
     const risk = clamp(0.3 * A, 0.002 * lvl, 0.6 * A);
     intraday = await analyzeIdea({ symbol, name: row.n, side, entry: r2(lvl), stop: r2(lvl - side * risk), entryMin: 9 * 60 + 45, date: nextSession, prevSession: istDate(bars[n - 1].t) },
@@ -147,22 +161,39 @@ export async function analyzeDeep(symbol, { store, results, settings, offline = 
   else for (const f of [...(fScore?.flags || []), ...(fScore?.cautions || [])]) cautions.push(f);
   if (ext > 3) cautions.push(`Price is ${r2(ext)} ATRs above its 20-EMA: stretched, pullbacks are common. Do not chase; if you hold it, book part.`);
   if (stopDist / trigger > 0.08) cautions.push(`A 2-ATR stop is ${r2((stopDist / trigger) * 100)}% away: volatile, keep the size small.`);
+  // extra readings from the nse-trading-skills packs (informational; they never raise a stance)
+  const rsi14 = rsi(C, 14);
+  const divergence = rsiDivergence(H, L, rsi14, { lookback: 60 });
+  const fib = fibLevels(H, L, C, { lookback: 120 });
+  const chandelierStop = chandelier(H, atr14);
+  if (divergence && divergence.bias < 0 && divergence.barsAgo <= 15) cautions.push(`RSI ${divergence.type.toLowerCase()} divergence ${divergence.barsAgo} bars ago: momentum is fading. Tighten stops or book part if held.`);
+  const ca = await corporateActions({ offline, nowMs }).catch(() => null);
+  const actions = (ca?.actions || []).filter((a) => a.symbol === symbol && a.exDate >= today && a.exDate <= holdUntil);
+  for (const a of actions) cautions.push(`${a.subject} (ex-date ${a.exDate}). ${a.note}`);
   if (stockDeals.length) cautions.push(`Big deals: ${stockDeals.map((x) => `${x.client} ${x.side === 'BUY' ? 'bought' : 'sold'} (${x.kind}, ${x.date})`).join('; ')}.`);
 
-  const verdict = combine(components, vetoes, { tmAvgR: swingTm.error ? null : swingTm.avgR });
+  const blockers = [];
+  if (results.plan.dataLag || row.stale || row.date !== basis || row.closeIssue || !results.closeVerification?.available ||
+      results.closeVerification.date !== basis || r2(close) !== r2(row.close)) blockers.push('The chart lacks a matching current NSE close');
+  if (!preOpenBreakout(nextSession, nowMs)) blockers.push('A fresh pre-open plan is required to verify this trigger');
+  if (!(row.val >= settings.swingMinValueCr && row.close >= settings.minPrice)) blockers.push('Price or turnover is below your swing screening threshold');
+  const capped = results.deep?.items?.find(i => i.symbol === symbol && i.sectorCapped);
+  if (capped) blockers.push(capped.headline);
+  if (!cal?.events || !facts?.listing || !facts.survAvailable) blockers.push('NSE listing, surveillance or results-calendar checks are incomplete');
+  const verdict = combine(components, vetoes, { tmAvgR: swingTm.error ? null : swingTm.avgR, record, blockers });
   // a BUY must be affordable at the capital-protection risk: never tell anyone to "buy 0 shares"
   if (verdict.stance === 'BUY' && !(size.qty >= 1)) {
     const budget = Math.round((settings.capital * size.riskPct) / 100);
     verdict.stance = 'WATCH';
-    verdict.headline = `Bullish, but too expensive for your risk budget: the stop is ₹${Math.round(stopDist)} a share and your ${size.riskPct}% risk is ₹${budget}, so not even 1 share fits`;
-    cautions.unshift(`Position too large for your capital: one share risks ₹${Math.round(stopDist)}, more than your ₹${budget} risk budget (${size.riskPct}% of ₹${settings.capital}). Skip it rather than oversize.`);
+    verdict.headline = `Watch only. One share exceeds the ₹${budget} risk budget or available capital after estimated costs.`;
+    cautions.unshift(verdict.headline);
   }
   const model = results.model?.horizons;
   const auc = (h) => (model?.[h]?.validation?.auc != null ? r2(model[h].validation.auc) : null);
 
   // ---- alerts: what to act on, in plain words
   const alerts = [];
-  if (verdict.stance === 'BUY') alerts.push({ level: 'good', text: `BUY alert: if ${symbol} trades above ₹${trigger} next session, buy ${size.qty} shares with a stop at ₹${stop} (max loss ₹${Math.round(size.maxLoss)}).` });
+  if (verdict.stance === 'BUY') alerts.push({ level: 'good', text: `${symbol} conditional long on ${nextSession} at ₹${trigger}. Skip an open above the trigger. Stop ₹${stop}, 2R objective ₹${r2(trigger + 2 * stopDist)}, ${size.qty} shares. Estimated loss at the stop ₹${Math.round(size.maxLoss)}. A gap can increase the loss.` });
   if (verdict.stance === 'WATCH') alerts.push({ level: 'info', text: `Watch: a move above ₹${trigger} would confirm strength. Re-check before buying.` });
   if (verdict.stance === 'AVOID' && !vetoes.length) alerts.push({ level: 'bad', text: `Bearish alert: if you hold ${symbol}, exit on a close below ₹${r2(Math.min(lo20, E20))} (20-day low / 20-EMA) or tighten the stop.` });
   for (const v of vetoes) alerts.push({ level: 'bad', text: v });
@@ -176,15 +207,16 @@ export async function analyzeDeep(symbol, { store, results, settings, offline = 
       typicalRange: [r2(close - A), r2(close + A)] },
     verdict, components, vetoes, cautions, alerts,
     probability: {
-      nextSession: row.pN != null ? { p: r2(row.pN), rank: r2(row.pNr), auc: auc('h1') } : null,
+      nextSession: session && (isTodayPlan ? row.pT : row.pN) != null ? { p: r2(isTodayPlan ? row.pT : row.pN), rank: r2(isTodayPlan ? row.pTr : row.pNr), auc: auc('h1') } : null,
       fiveDay: row.p5 != null ? { p: r2(row.p5), rank: r2(row.p5r), auc: auc('h5') } : null,
     },
     swing: { trigger, stop, t2: r2(trigger + 2 * stopDist), t3: r2(trigger + 3 * stopDist), riskPct: r2((stopDist / trigger) * 100),
-      qty: size.qty, maxLoss: size.maxLoss, riskPctCapital: size.riskPct, holdDays: SWING_HOLD_DAYS, timeMachine: swingTm,
-      exit: 'Trail the stop to the 20-EMA once 1R is reached; exit on a daily close below it, or on any results/regulatory news.' },
+      qty: size.qty, maxLoss: size.maxLoss, riskPctCapital: size.riskPct, holdDays: SWING_HOLD_DAYS, timeMachine: swingTm, record,
+      exit: 'Keep the protective stop. After price reaches 1R, sell at the next open following a close below the 20-day EMA. Otherwise exit by the close of session 15. Review material news separately.' },
     intraday,
     news: news ? { items: news.items, sentiment: news.sentiment, eventRisk: news.eventRisk } : null,
     fundamentals: fund ? { source: fund.source, fetchedAt: new Date(fund.fetchedAt).toISOString(), stale: !!fund.stale, data: fund.data, score: fund.score } : null,
     facts, flows, deals: stockDeals, events: upcoming,
+    technicals: { divergence, fib, chandelierStop, corporateActions: actions, corporateActionsChecked: !!ca },
   };
 }

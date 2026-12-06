@@ -1,5 +1,7 @@
 import { h, fmt, dateLabel, badge, symCell } from './util.js';
 import { direction } from './session-outcomes.js';
+import { evidenceChecks } from './trade-evidence.js';
+export { evidenceChecks } from './trade-evidence.js';
 
 /** All prices are per share. Cost follows the backtest's round-trip % of entry. */
 export function ticketAmounts(entry, stop, side, settings, intraday) {
@@ -12,15 +14,6 @@ export function ticketAmounts(entry, stop, side, settings, intraday) {
   const qty = Math.floor(Math.min(settings.capital * exposure / entry,
     settings.capital * settings.riskPerTradePct / 100 / (risk + cost)));
   return { entry, stop, target, qty, loss: qty * (risk + cost), gain: qty * (2*risk - cost), value: qty * entry };
-}
-
-export function evidenceChecks(test) {
-  const reasons = [];
-  if (!(test?.n >= 20)) reasons.push('Fewer than 20 completed trades for this stock and exit rule');
-  if (!(test?.avg > 0 && test?.pf >= 1.2)) reasons.push('Net expectancy or profit factor below threshold');
-  if (!(test?.recentAvg > 0)) reasons.push('Latest third of completed tests lacks positive net expectancy');
-  if (test?.open) reasons.push('The tested variant already tracks an open position');
-  return reasons;
 }
 
 export function tradeShortlist(R, now = Date.now()) {

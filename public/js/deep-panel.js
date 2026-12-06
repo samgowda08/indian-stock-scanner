@@ -1,5 +1,6 @@
 // Deep analysis on the stock page and the deep-analysis suggestions on Today's trades.
 import { h, fmt, badge, dataTable } from './util.js';
+import { preOpenBreakout } from './trade-evidence.js';
 
 const STANCE = {
   BUY: ['good', '▲ BUY on trigger'], WATCH: ['warn', '◆ WATCH'], WAIT: ['', '• WAIT'], AVOID: ['bad', '▼ AVOID'],
@@ -25,24 +26,30 @@ function render(d) {
   const parts = [];
   parts.push(h('div', { class: `note ${tone} tm-verdict` },
     h('div', null, h('strong', null, `${label}. `), v.headline),
-    h('div', { class: 'small' }, `Confidence: ${v.confidence} · weight of evidence ${v.score >= 0 ? '+' : ''}${fmt.num(v.score, 2)} on a −1…+1 scale · ${v.agree}% of the readings agree · ${v.coverage}% of the data available. `,
-      'This score weighs the evidence; it is not a probability.')));
+    h('div', { class: 'small' }, `Indicator strength ${v.confidence} · score ${fmt.num(v.score, 2)} on a −1…+1 scale · ${v.agree}% of readings agree · ${v.coverage}% coverage.`)));
+  const rec = sw.record;
+  if (rec) parts.push(h('div', { class: 'check-box' },
+    h('strong', null, 'How this breakout traded in ' + d.symbol),
+    rec.n ? h('p', null, `${rec.firstEntry} to ${rec.lastExit} · ${rec.n} completed trades. ${rec.wins} earned a net profit (${pct(rec.wins / rec.n)}). ${rec.aboveTwo} earned more than 2% (${pct(rec.aboveTwo / rec.n)}).`) : h('p', null, 'No completed historical trades.'),
+    rec.n ? h('p', null, `Average net return ${fmt.pct(rec.avg)} · profit factor ${rec.pf == null ? '— (no net losses)' : fmt.num(rec.pf, 3)} · latest ${rec.recentN} averaged ${fmt.pct(rec.recentAvg)} · worst trade ${fmt.pct(rec.worst)}.`) : null,
+    h('p', { class: 'small' }, rec.reasons.length ? rec.reasons.join('. ') + '.' : 'The historical price rule meets the screening thresholds.'),
+    h('p', { class: 'muted small' }, `Replayed one position at a time with ${rec.costPct}% estimated round-trip costs. Opening gaps above entry are skipped. Gaps through the stop exit at the open. Daily bars assume the stop fires first when timing is unclear. Historical news and fundamental filters were unavailable for this test.`)));
   const pr = d.probability;
   parts.push(h('div', { class: 'small' }, h('strong', null, 'Model probability: '),
     pr.nextSession ? `next session ${pct(pr.nextSession.p)} to beat the median stock (rank ${Math.round(pr.nextSession.rank * 100)}/100). ` : '',
     pr.fiveDay ? `5 days ${pct(pr.fiveDay.p)} (rank ${Math.round(pr.fiveDay.rank * 100)}/100). ` : '',
-    h('span', { class: 'muted' }, `Model accuracy on unseen data: AUC ${pr.fiveDay?.auc ?? pr.nextSession?.auc ?? '—'} (0.50 = coin flip). A small, real edge, never a certainty. `),
+    h('span', { class: 'muted' }, `Held-out ranking AUC · next session ${pr.nextSession?.auc ?? '—'}, five sessions ${pr.fiveDay?.auc ?? '—'} (0.50 is chance ranking). `),
     `Typical daily range: ${fmt.inr(d.price.typicalRange[0])} – ${fmt.inr(d.price.typicalRange[1])} (±1 ATR, ${fmt.num(d.price.atrPct, 1)}%).`));
 
   if (d.alerts.length) parts.push(h('ul', { class: 'plain tm-checks deep-alerts' }, d.alerts.map((a) => h('li', { class: `lv-${a.level === 'bad' ? 'stop' : a.level === 'warn' ? 'warn' : 'ok'}` }, `${LEVEL[a.level] || '•'} `, a.text))));
 
   if (v.stance === 'BUY' || v.stance === 'WATCH') {
-    parts.push(h('div', { class: 'check-box good' }, h('strong', null, `Swing plan (delivery, about ${sw.holdDays} trading days)`),
+    parts.push(h('div', { class: v.stance === 'BUY' ? 'check-box good' : 'check-box' }, h('strong', null, `${v.stance === 'BUY' ? 'Conditional swing plan' : 'Reference levels for observation'} · ${d.nextSession || 'awaiting a fresh session'}`),
       h('dl', { class: 'kv' },
-        h('dt', null, 'Buy only above'), h('dd', null, h('b', null, fmt.inr(sw.trigger)), ' (last day\'s high). No trigger, no trade.'),
+        h('dt', null, 'Breakout trigger'), h('dd', null, h('b', null, fmt.inr(sw.trigger)), ' (0.1% above the previous high). Skip an open above this price.'),
         h('dt', null, 'Stop-loss'), h('dd', null, `${fmt.inr(sw.stop)} (2 ATR, ${fmt.num(sw.riskPct, 1)}% away). Place it the moment you buy.`),
         h('dt', null, 'Targets'), h('dd', null, `${fmt.inr(sw.t2)} (2R) · ${fmt.inr(sw.t3)} (3R)`),
-        h('dt', null, 'Quantity'), h('dd', null, `${fmt.int(sw.qty)} shares · max loss ₹${fmt.int(sw.maxLoss)} (${sw.riskPctCapital}% of capital)`),
+        v.stance === 'BUY' ? h('dt', null, 'Quantity') : null, v.stance === 'BUY' ? h('dd', null, `${fmt.int(sw.qty)} shares · estimated loss at stop ₹${fmt.int(sw.maxLoss)} including costs. Gaps can increase the loss.`) : null,
         h('dt', null, 'Exit'), h('dd', null, sw.exit),
         h('dt', null, 'Time Machine'), h('dd', null, tm.error ? `not run: ${tm.error}` : `${fmt.r(tm.avgR)} average after costs · ${fmt.num(tm.stopFirst, 1)}% stopped · ${fmt.num(tm.reach1R, 1)}% reach 1R · ${fmt.num(tm.reach2R, 1)}% reach 2R (${fmt.int(tm.replays)} replays of ${sw.holdDays}-day holds from this stock's own last 2 years)`))));
   }
@@ -91,6 +98,17 @@ function render(d) {
       f.data.pros.length || f.data.cons.length ? h('div', { class: 'small' }, h('strong', null, 'Screener pros: '), f.data.pros.join(' · ') || '—', h('br'), h('strong', null, 'Screener cons: '), f.data.cons.join(' · ') || '—') : null,
       h('p', { class: 'muted small' }, 'Source: ', h('a', { href: f.source, target: '_blank', rel: 'noopener noreferrer' }, 'Screener.in'), `, fetched ${new Date(f.fetchedAt).toLocaleString('en-IN')}${f.stale ? ' (stale copy: the site did not answer)' : ''}. Promoter pledge is not on the public page: check it in the shareholding filing.`)));
   }
+  const tx = d.technicals;
+  if (tx) {
+    const fb = tx.fib;
+    parts.push(h('details', null, h('summary', null, h('strong', null, 'Chart levels: divergence, Fibonacci, trailing stop, corporate actions')),
+      h('dl', { class: 'kv small' },
+        h('dt', null, 'RSI divergence (60 days)'), h('dd', null, tx.divergence ? `${tx.divergence.type}, ${tx.divergence.barsAgo} bars ago: price ${tx.divergence.price.join(' → ')}, RSI ${tx.divergence.rsi.join(' → ')}. ${tx.divergence.meaning}` : 'None: price and momentum agree.'),
+        h('dt', null, 'Fibonacci (last 120 days)'), h('dd', null, fb ? `The last major swing was a ${fb.direction === 'up' ? 'rise' : 'fall'} from ${fmt.inr(fb.direction === 'up' ? fb.swingLow : fb.swingHigh)} to ${fmt.inr(fb.direction === 'up' ? fb.swingHigh : fb.swingLow)}; price has since retraced ${fmt.num(fb.retracedPct, 1)}% of it: ${fb.zone}. Levels: ${Object.entries(fb.levels).map(([k, v]) => `${k} ${fmt.inr(v)}`).join(' · ')}` : '—'),
+        h('dt', null, 'Chandelier trailing stop'), h('dd', null, tx.chandelierStop != null ? `${fmt.inr(tx.chandelierStop)} (22-day high − 3 ATR). If you hold the stock, a close below this means the uptrend has broken.` : '—'),
+        h('dt', null, 'Corporate actions in the hold'), h('dd', null, !tx.corporateActionsChecked ? 'NSE corporate actions unavailable: check ex-dates before buying.' : tx.corporateActions.length ? tx.corporateActions.map((a) => `${a.subject}, ex-date ${a.exDate}`).join('; ') : 'None announced.')),
+      h('p', { class: 'muted small' }, 'Divergences are early warnings, not signals on their own. These readings inform the cautions above; they do not change the verdict score.')));
+  }
   parts.push(h('p', { class: 'muted small' },
     `NSE checks: ${d.facts?.listing ? `series ${d.facts.listing.series}, band ${d.facts.listing.band != null ? `${d.facts.listing.band}%` : 'none (F&O)'}` : 'list unavailable'}; surveillance ${d.facts?.survAvailable ? (d.facts.surveillance ? `${d.facts.surveillance.list} ${d.facts.surveillance.stage}` : 'none') : 'unchecked'}; F&O ban ${d.facts?.inBan ? 'YES' : d.facts?.banAvailable ? 'no' : 'unchecked'}; upcoming board meetings ${d.events?.length ? d.events.map((e) => `${e.date} (${e.purpose})`).join(', ') : 'none within the hold'}. `,
     'Based on the close of ', d.asOf, '. This is analysis, not investment advice: no method avoids losses. Size every trade so a loss is affordable.'));
@@ -101,24 +119,26 @@ function render(d) {
 export function deepSuggestionsCard(R, card, goStock) {
   const dp = R.deep;
   if (!dp) return null;
-  const items = dp.items || [];
+  const items = (dp.items || []).map(i => i.stance === 'BUY' && !preOpenBreakout(i.nextSession)
+    ? { ...i, stance: 'WATCH', headline: 'Entry window closed. Refresh for the next session.' } : i);
   const rows = dataTable({
     columns: [
       { key: 'stance', label: 'Call', render: (i) => badge(STANCE[i.stance]?.[1] || i.stance, i.stance === 'BUY' ? 'buy' : i.stance === 'AVOID' ? 'sell' : i.stance === 'WATCH' ? 'warn' : 'ghost') },
       { key: 'symbol', label: 'Stock', render: (i) => h('a', { class: 'sym', href: `#/stock/${encodeURIComponent(i.symbol)}` }, i.symbol) },
       { key: 'score', label: 'Evidence', num: true, render: (i) => h('span', null, `${i.score >= 0 ? '+' : ''}${fmt.num(i.score, 2)}`, h('div', { class: 'small muted' }, `${i.confidence} · ${i.agree}% agree`)) },
-      { key: 'trigger', label: 'Buy above', num: true, render: (i) => (i.stance === 'BUY' || i.stance === 'WATCH' ? fmt.inr(i.trigger) : '—') },
+      { key: 'record', label: 'Historical breakouts', render: i => i.record?.n ? h('span', null, `${i.record.wins}/${i.record.n} net winners`, h('div', { class: 'small muted' }, `Average ${fmt.pct(i.record.avg)} · PF ${fmt.num(i.record.pf, 3)}`)) : 'Awaiting evidence' },
+      { key: 'trigger', label: 'Trigger', num: true, render: (i) => (i.stance === 'BUY' || i.stance === 'WATCH' ? fmt.inr(i.trigger) : '—') },
       { key: 'stop', label: 'Stop', num: true, render: (i) => (i.stance === 'BUY' || i.stance === 'WATCH' ? h('span', null, fmt.inr(i.stop), h('div', { class: 'small muted' }, `${fmt.num(i.riskPct, 1)}% · 2R ${fmt.inr(i.t2)}`)) : '—') },
-      { key: 'qty', label: 'Qty', num: true, render: (i) => (i.stance === 'BUY' ? h('span', null, fmt.int(i.qty), h('div', { class: 'small muted' }, `max loss ₹${fmt.int(i.maxLoss)}`)) : '—') },
+      { key: 'qty', label: 'Qty', num: true, render: (i) => (i.stance === 'BUY' ? h('span', null, fmt.int(i.qty), h('div', { class: 'small muted' }, `est. loss at stop ₹${fmt.int(i.maxLoss)}`)) : '—') },
       { key: 'why', label: 'Why', sortable: false, render: (i) => h('div', { class: 'small', style: { whiteSpace: 'normal', maxWidth: '520px' } },
-        i.vetoes.length ? h('div', { class: 'lv-stop' }, `⛔ ${i.vetoes[0]}`) : null, ...i.top.map((t) => h('div', null, t)),
+        h('strong', null, i.headline), i.vetoes.length ? h('div', { class: 'lv-stop' }, `⛔ ${i.vetoes[0]}`) : null, ...i.top.map((t) => h('div', null, t)),
         h('div', { class: 'muted' }, `News ${i.news || '—'} · fundamentals ${i.fundamentals || '—'} · Time Machine ${i.tmAvgR != null ? fmt.r(i.tmAvgR) : '—'} · model 5-day ${i.p5 != null ? `${Math.round(i.p5 * 100)}%` : '—'}`)) },
     ], rows: items, sortable: false, onRow: (i) => goStock(i.symbol), empty: 'No deep analysis yet: it runs after the next full refresh.',
   });
-  const alerts = dp.alerts || [];
+  const alerts = (dp.alerts || []).filter(a => a.level !== 'good' || items.some(i => i.symbol === a.symbol && i.stance === 'BUY'));
   return card(`Deep-analysis suggestions (swing, 1–3 weeks)`, `${dp.analysed} strongest stocks analysed · ${new Date(dp.builtAt).toLocaleString('en-IN')}`,
     h('div', { class: 'note small' }, 'Each stock below was checked like an experienced investor would: trend on 3 timeframes, relative strength, the prediction model, 7 days of news, fundamentals (Screener.in), institutional holding, NSE surveillance / band / ban, the results calendar and 10,000 Time Machine replays. ',
-      h('strong', null, 'BUY means: buy only if the price trades above the trigger, with the stop placed at once. '), 'Click a row for the full analysis.'),
+      h('strong', null, 'A conditional BUY requires a qualifying breakout record. Skip an opening gap above the trigger. '), 'Select a stock to see its net returns, worst trade and exit rules.'),
     alerts.length ? h('ul', { class: 'plain tm-checks deep-alerts' }, alerts.map((a) => h('li', { class: a.level === 'bad' ? 'lv-stop' : 'lv-ok' }, `${LEVEL[a.level] || '•'} `, h('a', { href: `#/stock/${encodeURIComponent(a.symbol)}` }, a.symbol), ': ', a.text.replace(new RegExp(`^${a.symbol}\\s*`), '')))) : null,
     rows);
 }

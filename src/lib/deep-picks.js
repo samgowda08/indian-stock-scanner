@@ -20,6 +20,7 @@ export function capSectors(items, max = MAX_BUYS_PER_SECTOR) {
     count.set(k, n);
     if (n > max) {
       i.stance = 'WATCH';
+      i.sectorCapped = true;
       i.headline = `Bullish, but already ${max} BUY calls in ${k}: watch only (sector concentration)`;
       i.alerts = i.alerts.filter((a) => a.level !== 'good');
       i.cautions = [`Sector cap: ${max} stronger ${k} stocks already have BUY calls. Buying more of the same sector stacks one risk.`, ...i.cautions];
@@ -33,7 +34,7 @@ export function deepCandidates(results, settings, max = DEEP_MAX) {
   const out = [];
   const add = (s) => { if (s && !out.includes(s)) out.push(s); };
   for (const b of results.swing?.buys || []) add(b.symbol);
-  const leaders = (results.stocks || []).filter((s) => !s.stale && s.tr?.short === 'Up' && s.tr?.medium === 'Up' && s.tr?.long === 'Up'
+  const leaders = (results.stocks || []).filter((s) => !s.stale && !s.closeIssue && s.tr?.short === 'Up' && s.tr?.medium === 'Up' && s.tr?.long === 'Up'
     && (s.rs ?? 0) >= 0.8 && (s.rt ?? 0) >= 40 && (s.val ?? 0) >= (settings.swingMinValueCr ?? 0) && (s.close ?? 0) >= (settings.minPrice ?? 0))
     .sort((a, b) => (b.p5r ?? 0) - (a.p5r ?? 0));
   for (const s of leaders) { if (out.length >= max) break; add(s.s); }
@@ -43,6 +44,7 @@ export function deepCandidates(results, settings, max = DEEP_MAX) {
 const summary = (r) => ({
   symbol: r.symbol, name: r.name, industry: r.industry, stance: r.verdict.stance, headline: r.verdict.headline, score: r.verdict.score,
   agree: r.verdict.agree, confidence: r.verdict.confidence, close: r.price.close,
+  record: r.swing.record, nextSession: r.nextSession,
   trigger: r.swing.trigger, stop: r.swing.stop, t2: r.swing.t2, qty: r.swing.qty, maxLoss: r.swing.maxLoss, riskPct: r.swing.riskPct,
   tmAvgR: r.swing.timeMachine.error ? null : r.swing.timeMachine.avgR, p5: r.probability.fiveDay?.p ?? null,
   news: r.news?.sentiment?.label || null, fundamentals: r.fundamentals?.score?.tag || null,

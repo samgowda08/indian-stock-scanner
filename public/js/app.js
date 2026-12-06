@@ -6,10 +6,14 @@ import {
 import { sparkline, thresholdLine, divergingBars, calibrationPlot, yearBars } from './charts.js';
 import { renderStock, destroyCharts } from './stock.js';
 import { pageTrades } from './trades.js';
+import { ordersPage } from './orders-page.js';
+import { trackPage, rndPage } from './rnd-pages.js';
+import { portfolioPage, pulsePage } from './market-pages.js';
 import { swingChecksCell, swingResearchCard } from './trade-checks.js';
 import { selectionPage } from './selection.js';
 import { paperPage } from './paper.js';
 import { profitabilityCard, observedCard, accountsCard } from './signal-profitability.js';
+import { preOpenBreakout } from './trade-evidence.js';
 
 const app = $('#app');
 export const state = {
@@ -105,7 +109,9 @@ function checkNewSignals() {
   const live = tp && tp.state === 'LIVE' && !state.results.simulatedAt;
   document.title = live && tp.enter.length ? `(${tp.enter.length}) Enter now · India Stock Scanner` : 'India Stock Scanner — Intraday & Swing';
   if (!tp) return;
-  const deepAlerts = state.results.simulatedAt ? [] : (state.results.deep?.alerts || []);
+  const dp = state.results.deep;
+  const deepAlerts = state.results.simulatedAt ? [] : (dp?.alerts || []).filter(a => a.level !== 'good' ||
+    dp.items.some(i => i.symbol === a.symbol && i.stance === 'BUY' && preOpenBreakout(i.nextSession)));
   const freshDeep = deepAlerts.filter((a) => !seen.has(a.id));
   for (const a of deepAlerts) seen.add(a.id);
   const fresh = (live ? tp.enter : []).filter((i) => !seen.has(ideaId(i)));
@@ -143,7 +149,7 @@ async function triggerScan(mode) {
 function route() {
   const hash = location.hash.replace(/^#\/?/, '');
   const [name, arg] = hash.split('/');
-  return { name: name || 'selection', arg: arg ? decodeURIComponent(arg) : null };
+  return { name: name || 'orders', arg: arg ? decodeURIComponent(arg) : null };
 }
 let lastRouteKey = null;
 async function render(dataChanged = false) {
@@ -154,6 +160,16 @@ async function render(dataChanged = false) {
   document.querySelectorAll('#tabs a[data-route]').forEach((a) => a.classList.toggle('active', a.dataset.route === r.name));
   const scrollY = sameRoute ? window.scrollY : 0;
   if (!sameRoute) destroyCharts();
+  if (r.name === 'portfolio' || r.name === 'pulse') {
+    const id = `${r.name}-page`;
+    if (!sameRoute || !document.getElementById(id)) app.replaceChildren(r.name === 'portfolio' ? portfolioPage() : pulsePage());
+    return;
+  }
+  if (r.name === 'track' || r.name === 'rnd') {
+    const id = r.name === 'track' ? 'track-page' : 'rnd-page';
+    if (!sameRoute || !document.getElementById(id)) app.replaceChildren(r.name === 'track' ? trackPage() : rndPage());
+    return;
+  }
   if (r.name === 'paper') {
     if (!sameRoute || !document.getElementById('paper-page')) app.replaceChildren(paperPage());
     return;
@@ -173,6 +189,7 @@ async function render(dataChanged = false) {
     return;
   }
   const pages = {
+    orders: (res) => ordersPage(res, state, { pageHead }),
     selection: (res) => selectionPage(res, state.ui),
     trades: (res) => pageTrades(res, state, { pageHead, card, goStock, enableAlertsButton }),
     dashboard: pageDashboard, today: pageToday, tomorrow: pageTomorrow, swing: pageSwing, screener: pageScreener, lab: pageLab, accuracy: pageAccuracy,

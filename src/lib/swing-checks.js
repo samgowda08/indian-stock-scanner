@@ -102,8 +102,9 @@ export function judgeSwing({ row, evidence, facts, events = [], eventsAvailable 
 
 /** Delivery position size risking the capital-protection share of capital (no leverage). */
 export function protectSize(entry, stop, settings) {
-  const per = Math.abs(entry - stop);
-  if (!(per > 0) || !(entry > 0)) return { qty: 0, maxLoss: 0, riskPct: 0 };
+  const risk = Math.abs(entry - stop);
+  if (!(risk > 0) || !(entry > 0)) return { qty: 0, maxLoss: 0, riskPct: 0 };
+  const per = risk + entry * (settings.swingCostPct ?? 0) / 100;
   const riskPct = Math.min(settings.riskPerTradePct, PROTECT_RISK_PCT);
   const qty = Math.max(0, Math.min(Math.floor((settings.capital * riskPct) / 100 / per), Math.floor(settings.capital / entry)));
   return { qty, maxLoss: r2(qty * per), riskPct };

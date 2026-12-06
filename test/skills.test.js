@@ -331,10 +331,15 @@ test('news sentiment: finance wording, recency weighting', () => {
 test('deep analysis: combining evidence, vetoes and the "strong no"', () => {
   const c = (key, signal, weight = 1) => ({ key, label: key, signal, weight });
   const bull = [c('trend', 1, 2), c('rs', 0.7), c('model', 0.8), c('rating', 0.8), c('timemachine', 0.3), c('news', 0.1), c('fundamentals', 1), c('market', 0.7)];
-  assert.equal(combine(bull).stance, 'BUY');
+  const evidence = { tmAvgR: 0.1, record: { pass: true } };
+  assert.equal(combine(bull, [], evidence).stance, 'BUY');
+  assert.equal(combine(bull).stance, 'WATCH');
+  assert.equal(combine(bull, [], { ...evidence, tmAvgR: null }).stance, 'WATCH');
+  assert.equal(combine(bull, [], { ...evidence, record: { pass: false } }).stance, 'WATCH');
+  assert.equal(combine(bull, [], { ...evidence, blockers: ['Unverified close'] }).stance, 'WATCH');
   assert.equal(combine(bull, ['Results on 10 Dec']).stance, 'AVOID');               // a veto wins
-  assert.equal(combine(bull.map((x) => (x.key === 'model' ? { ...x, signal: -0.9 } : x))).stance, 'WATCH'); // forecast says no
-  assert.equal(combine(bull, [], { tmAvgR: -0.1 }).stance, 'WATCH');                // odds negative
+  assert.equal(combine(bull.map((x) => (x.key === 'model' ? { ...x, signal: -0.9 } : x)), [], evidence).stance, 'WATCH');
+  assert.equal(combine(bull, [], { ...evidence, tmAvgR: -0.1 }).stance, 'WATCH');
   assert.equal(combine(bull.map((x) => ({ ...x, signal: -x.signal }))).stance, 'AVOID');
   assert.equal(combine([c('trend', 0.1), c('rs', -0.1)]).stance, 'WAIT');
   assert.match(combine(bull.map((x, i) => (i > 3 ? { ...x, signal: null } : x))).confidence, /Low/); // half the data missing

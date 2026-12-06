@@ -5,7 +5,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { Worker } from 'node:worker_threads';
-import { APP_ROOT, DATA_DIR, istDate, istParts, log } from './lib/util.js';
+import { APP_ROOT, DATA_DIR, istDate, istParts, log, readJson, writeJson } from './lib/util.js';
 
 // `--log`: also write everything to logs/server.log inside the project (used by the scheduled
 // task, which has no console window). Rotates to server.old.log past 2 MB.
@@ -34,8 +34,44 @@ import { stockDetail } from './lib/detail.js';
 import { stockFilings } from './lib/filings.js';
 import { analyzeIdea, parseTime, OPEN as MKT_OPEN, OR_DONE, LAST_ENTRY } from './lib/idea-check.js';
 import { analyzeDeep } from './lib/deep-analysis.js';
+import { recordOrders, settleAll, trackSummary } from './lib/order-track.js';
+import { parseHoldings, resolveHoldings, loadIsinMap, reviewPortfolio, PORTFOLIO_DIR, loadPortfolio } from './lib/portfolio.js';
+import { buildPulse } from './lib/pulse.js';
+const pulseCache = { key: null, at: 0, data: null };
+const pfJob = { running: false, done: 0, total: 0, msg: 'Idle', error: null };
+async function deepCached(symbol) {
+  const hit = deepCache.get(symbol);
+  if (hit && Date.now() - hit.at < 20 * 60e3 && hit.basis === results.generatedAt) return hit.data;
+  const data = await analyzeDeep(symbol, { store, results, settings: loadSettings() });
+  if (!data.error) deepCache.set(symbol, { at: Date.now(), basis: results.generatedAt, settingsKey: JSON.stringify(loadSettings()), data });
+  return data;
+}
+async function runPortfolioReview(holdings) {
+  Object.assign(pfJob, { running: true, done: 0, total: holdings.filter((h) => h.resolved).length, msg: 'Starting', error: null });
+  try {
+    const review = await reviewPortfolio(holdings, { results, deepFn: deepCached, onProgress: (k, n, sym) => Object.assign(pfJob, { done: k, total: n, msg: `Analysing ${sym} (${k + 1}/${n})` }) });
+    await writeJson(path.join(PORTFOLIO_DIR, 'review.json'), review);
+    Object.assign(pfJob, { running: false, done: pfJob.total, msg: 'Done' });
+  } catch (e) { Object.assign(pfJob, { running: false, error: e.message, msg: 'Failed' }); log('Portfolio review failed:', e.message); }
+}
+const LAB_FILE = path.join(DATA_DIR, 'research', 'lab.json');
+const labJob = { running: false, frac: 0, msg: 'Idle', error: null };
+function runResearchLab() {
+  if (labJob.running) return false;
+  Object.assign(labJob, { running: true, frac: 0, msg: 'Starting', error: null });
+  const w = new Worker(new URL('./research-worker.js', import.meta.url), { workerData: { settings: loadSettings() }, resourceLimits: { maxOldGenerationSizeMb: 4096 } });
+  w.on('message', (m) => {
+    if (m.type === 'progress') Object.assign(labJob, { frac: m.frac, msg: m.msg });
+    else if (m.type === 'done') { Object.assign(labJob, { running: false, frac: 1, msg: 'Done' }); log('R&D lab finished'); }
+    else if (m.type === 'error') { Object.assign(labJob, { running: false, error: m.error, msg: 'Failed' }); log('R&D lab failed:', m.error); }
+  });
+  w.on('error', (e) => { Object.assign(labJob, { running: false, error: e.message, msg: 'Failed' }); log('R&D lab worker error:', e.message); });
+  w.on('exit', () => { if (labJob.running) Object.assign(labJob, { running: false, msg: 'Stopped' }); });
+  return true;
+}
 const deepCache = new Map(); // symbol → { at, data } for 20 minutes
 import { verifySnapshot } from './lib/exchange-closes.js';
+import { preOpenBreakout } from '../public/js/trade-evidence.js';
 import { UNIVERSES } from './lib/universe.js';
 import { hasPassword, setPassword, isRemote, isLoggedIn, tryLogin, logout, LOGIN_PAGE } from './lib/auth.js';
 
@@ -134,6 +170,9 @@ function startScan(mode = 'full', reason = 'manual') {
       Object.assign(job, { running: false, finishedAt: now, frac: 1, msg: `Updated in ${m.durationSec}s` });
       const tp = results?.tradePlan;
       if (results?.generatedAt === m.generatedAt && !results.simulatedAt) runPaper(results);
+      if (results?.generatedAt === m.generatedAt && !results.simulatedAt) {
+        recordOrders(results, loadSettings()).then((n) => { if (n) log(`Order track: recorded ${n} new order(s)`); return settleAll(store); }).catch((e) => log('Order track failed:', e.message));
+      }
       log(`Scan finished (${mode}) in ${m.durationSec}s · ${results?.universe?.analyzed ?? '?'} stocks · plan ${tp?.state || '—'}: ${tp ? `${tp.enter.length} enter, ${tp.active.length} in trade, ${tp.nextLong.length} buy / ${tp.nextShort.length} short candidates` : 'n/a'}`);
     } else if (m.type === 'error') {
       reported = true;
@@ -319,14 +358,58 @@ async function handle(req, res) {
     if (!SYMBOL_RE.test(symbol) || !results?.stocks.some(s => s.s === symbol)) return sendJson(req, res, { error:'Unknown stock' }, 404);
     return sendJson(req, res, await stockFilings(symbol));
   }
+  if (p === '/api/pulse' && req.method === 'GET') {
+    // market pulse: regime, breadth, VIX, flows, movers, sectors, results week, corporate actions
+    if (!results) return sendJson(req, res, { error: 'NO_RESULTS' }, 404);
+    if (pulseCache.key !== results.generatedAt || Date.now() - pulseCache.at > 5 * 60e3) {
+      pulseCache.data = await buildPulse(results, { settings: loadSettings() });
+      Object.assign(pulseCache, { key: results.generatedAt, at: Date.now() });
+    }
+    return sendJson(req, res, pulseCache.data);
+  }
+  if (p === '/api/portfolio' && req.method === 'GET') return sendJson(req, res, { ...(await loadPortfolio()), job: { ...pfJob } });
+  if (p === '/api/portfolio' && req.method === 'POST') {
+    // holdings stay on this PC only (DATA_DIR/portfolio); never sent anywhere
+    const body = await readBody(req, 1024 * 1024).catch(() => ({}));
+    if (body.clear) {
+      await writeJson(path.join(PORTFOLIO_DIR, 'holdings.json'), null); await writeJson(path.join(PORTFOLIO_DIR, 'review.json'), null);
+      return sendJson(req, res, { cleared: true });
+    }
+    if (pfJob.running) return sendJson(req, res, { error: 'A review is already running.' }, 409);
+    if (!results) return sendJson(req, res, { error: 'Run a full scan first.' }, 409);
+    let holdings;
+    if (body.text != null) {
+      const parsed = parseHoldings(body.text);
+      if (parsed.error) return sendJson(req, res, { error: parsed.error }, 400);
+      holdings = resolveHoldings(parsed.rows, { stocks: results.stocks, isinMap: await loadIsinMap() });
+      await writeJson(path.join(PORTFOLIO_DIR, 'holdings.json'), { savedAt: new Date().toISOString(), holdings });
+    } else {
+      holdings = (await loadPortfolio()).holdings?.holdings;
+      if (!holdings?.length) return sendJson(req, res, { error: 'Paste or upload your holdings first.' }, 400);
+    }
+    runPortfolioReview(holdings);
+    return sendJson(req, res, { started: true, holdings: holdings.length, recognised: holdings.filter((h) => h.resolved).length }, 202);
+  }
+  if (p === '/api/track' && req.method === 'GET') {
+    // paper track record of the Orders page
+    const book = await settleAll(store);
+    return sendJson(req, res, { orders: [...book.orders].reverse(), summary: trackSummary(book.orders) });
+  }
+  if (p === '/api/rnd' && req.method === 'GET') return sendJson(req, res, { job: { ...labJob }, report: await readJson(LAB_FILE) });
+  if (p === '/api/rnd/run' && req.method === 'POST') {
+    const started = runResearchLab();
+    return sendJson(req, res, { started, job: { ...labJob } }, started ? 202 : 409);
+  }
   if (p === '/api/deep' && req.method === 'GET') {
     // deep analysis of one stock: news, fundamentals, NSE lists, model, odds → stance, plan, alerts
     const symbol = (url.searchParams.get('symbol') || '').toUpperCase();
     if (!SYMBOL_RE.test(symbol) || !results?.stocks.some((s) => s.s === symbol)) return sendJson(req, res, { error: 'Unknown stock' }, 404);
     const hit = deepCache.get(symbol);
-    if (hit && Date.now() - hit.at < 20 * 60e3 && hit.basis === results.generatedAt) return sendJson(req, res, hit.data);
-    const data = await analyzeDeep(symbol, { store, results, settings: loadSettings() });
-    if (!data.error) { if (deepCache.size > 100) deepCache.delete(deepCache.keys().next().value); deepCache.set(symbol, { at: Date.now(), basis: results.generatedAt, data }); }
+    const snapshot = results, settings = loadSettings(), settingsKey = JSON.stringify(settings);
+    if (hit && Date.now() - hit.at < 20 * 60e3 && hit.basis === snapshot.generatedAt && hit.settingsKey === settingsKey &&
+        (hit.data.verdict.stance !== 'BUY' || preOpenBreakout(hit.data.nextSession))) return sendJson(req, res, hit.data);
+    const data = await analyzeDeep(symbol, { store, results: snapshot, settings });
+    if (!data.error) { if (deepCache.size > 100) deepCache.delete(deepCache.keys().next().value); deepCache.set(symbol, { at: Date.now(), basis: snapshot.generatedAt, settingsKey, data }); }
     return sendJson(req, res, data, data.error ? 400 : 200);
   }
   if (p === '/api/timemachine' && req.method === 'GET') {

@@ -24,6 +24,7 @@ import { researchMarket, chartResearch } from './chart-research.js';
 import { trialKey } from './paper-account.js';
 import { applySwingChecks, swingEvidence } from './swing-checks.js';
 import { deepPicks } from './deep-picks.js';
+import { verifySnapshot } from './exchange-closes.js';
 
 export const RESULTS_FILE = path.join(DATA_DIR, 'results', 'latest.json');
 export const MODEL_FILE = path.join(DATA_DIR, 'results', 'model.json');
@@ -802,6 +803,7 @@ export async function runScan({ settings, mode = 'full', onProgress = () => {}, 
   };
   // deep analysis of the strongest candidates: news, fundamentals, NSE lists, odds → suggestions and alerts
   progress(0.97, 'Deep analysis: news, fundamentals and NSE checks for the strongest stocks');
+  await verifySnapshot(results, undefined, { offline });
   results.deep = await deepPicks(results, { store, settings, offline, simulate, nowMs, progress: (k, n) => progress(0.97 + 0.02 * (k / n), `Deep analysis ${k + 1}/${n}`) }).catch(() => null);
   await writeJson(RESULTS_FILE, results);
   log(`Scan complete in ${results.durationSec}s: ${recs.length} stocks, ${buys.length} buy setups, ${exits.length} exit alerts, ${intraday.signals.length} intraday signals.`);

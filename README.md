@@ -119,6 +119,34 @@ Every ENTER NOW idea also gets these checks. The app **never places orders**.
 
 A replay (`--at`) shows no news or deals, so that nothing from after that moment leaks in.
 
+### My portfolio and Market pulse
+
+- **My portfolio** reviews your holdings. Paste or upload a Groww / Zerodha holdings export.
+  - Holdings are matched by symbol, by ISIN (from NSE's equity list) or by company name, and each stock gets the full deep analysis.
+  - **EXIT:** NSE surveillance, red flags or event risk; a close below the Chandelier trailing stop (22-day high − 3 ATR); or strongly bearish evidence.
+  - **TRIM:** over 20% of the portfolio in one stock, or a bearish RSI divergence near a top.
+  - **ADD:** only on the breakout trigger, at the protected size.
+  - **HOLD:** keep the trailing stop.
+  - It warns when one sector is over 35% or there are fewer than 5 stocks.
+  - Holdings stay on this PC (`%LOCALAPPDATA%\IndiaStockScanner\portfolio`), and there is a button to remove them.
+- **Market pulse** shows the market before you trade:
+  - the regime, NIFTY 500 breadth, India VIX and FII/DII cash flows, all in plain words;
+  - indices, sectors, gainers and losers among liquid stocks, unusual volume and 52-week highs;
+  - results board meetings this week, corporate actions in the next 30 days and bulk/block deals.
+
+The deep analysis also shows:
+- **RSI divergence:** regular and hidden, from confirmed swing points.
+- **Fibonacci retracements** of the last major swing.
+- **The Chandelier trailing stop.**
+- **NSE corporate actions inside the hold.** A bonus, split or rights issue usually cancels GTT/stop orders, so re-place them after the ex-date.
+
+These readings are shown as cautions and do not change the tested verdict score. The ideas come from
+[nse-trading-skills](https://github.com/Bhala-Srinivash/nse-trading-skills),
+[claude-trading-skills-india](https://github.com/Shubhamkumartrichy/claude-trading-skills-india),
+[indian-stock-analyst](https://github.com/jitu2611/indian-stock-analyst) and
+[NSE-MCP](https://github.com/icharshal/NSE-MCP). NSE insider-trading (PIT) data is not used, because NSE only
+serves it to a browser session.
+
 ### Deep analysis (stock page + Today's trades)
 
 Each stock page opens with a **Deep analysis** that follows the India market-analyst workflow from

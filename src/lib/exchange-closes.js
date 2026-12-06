@@ -19,11 +19,12 @@ export function parseCloses(csv, date) {
 }
 
 let lastReport;
-async function exchangeReport(date) {
+async function exchangeReport(date, offline = false) {
   if (lastReport?.date === date) return lastReport.prices;
   const file = path.join(DATA_DIR, 'exchange-closes', date + '.json');
   let prices = await readJson(file);
   if (!prices || !Object.keys(prices).length) {
+    if (offline) return null;
     const suffix = date.split('-').reverse().join('');
     const url = 'https://nsearchives.nseindia.com/products/content/sec_bhavdata_full_' + suffix + '.csv';
     try {
@@ -38,10 +39,10 @@ async function exchangeReport(date) {
   return prices;
 }
 
-export async function verifySnapshot(results, report = exchangeReport) {
+export async function verifySnapshot(results, report = exchangeReport, { offline = false } = {}) {
   const date = results.plan?.lastComplete;
   if (!date || results.simulatedAt) return;
-  const prices = await report(date);
+  const prices = await report(date, offline);
   const blocked = new Set();
   let compared = 0, matched = 0;
   for (const stock of results.stocks) {
@@ -50,7 +51,7 @@ export async function verifySnapshot(results, report = exchangeReport) {
       stock.closeIssue = 'A matching NSE EQ closing price is unavailable for the forecast basis.';
     } else {
       compared++;
-      if (Math.round(100 * stock.close) === Math.round(100 * official)) { matched++; continue; }
+      if (Math.round(100 * stock.close) === Math.round(100 * official)) { matched++; delete stock.closeIssue; continue; }
       stock.closeIssue = 'NSE reports a close of ₹' + official + ' while the chart shows ₹' + stock.close + '.';
     }
     blocked.add(stock.s);
@@ -69,4 +70,13 @@ export async function verifySnapshot(results, report = exchangeReport) {
     }
   }
   if (results.swing) results.swing.buys = results.swing.buys.filter(eligible);
+  const expired = new Set();
+  for (const item of results.deep?.items || []) {
+    if (item.stance !== 'BUY' || (eligible(item) && item.record?.pass === true)) continue;
+    item.stance = 'WATCH';
+    item.headline = eligible(item) ? 'Refresh the breakout record before considering an entry.' : 'The NSE close check failed.';
+    item.alerts = (item.alerts || []).filter(a => a.level !== 'good');
+    expired.add(item.symbol);
+  }
+  if (results.deep) results.deep.alerts = (results.deep.alerts || []).filter(a => a.level !== 'good' || !expired.has(a.symbol));
 }
