@@ -34,7 +34,7 @@ import { stockDetail } from './lib/detail.js';
 import { stockFilings } from './lib/filings.js';
 import { analyzeIdea, parseTime, OPEN as MKT_OPEN, OR_DONE, LAST_ENTRY } from './lib/idea-check.js';
 import { analyzeDeep } from './lib/deep-analysis.js';
-import { recordOrders, settleAll, trackSummary } from './lib/order-track.js';
+import { recordOrders, settleAll, trackSummary, alertNewOrders } from './lib/order-track.js';
 import { parseHoldings, resolveHoldings, loadIsinMap, reviewPortfolio, PORTFOLIO_DIR, loadPortfolio } from './lib/portfolio.js';
 import { buildPulse } from './lib/pulse.js';
 const pulseCache = { key: null, at: 0, data: null };
@@ -171,7 +171,15 @@ function startScan(mode = 'full', reason = 'manual') {
       const tp = results?.tradePlan;
       if (results?.generatedAt === m.generatedAt && !results.simulatedAt) runPaper(results);
       if (results?.generatedAt === m.generatedAt && !results.simulatedAt) {
-        recordOrders(results, loadSettings()).then((n) => { if (n) log(`Order track: recorded ${n} new order(s)`); return settleAll(store); }).catch((e) => log('Order track failed:', e.message));
+        recordOrders(results, loadSettings()).then(async (added) => {
+          if (added.length) {
+            log(`Orders: ${added.length} new order(s): ${added.map((o) => `${o.side} ${o.symbol}`).join(', ')}`);
+            // tell the user right away on their phone (email / SMS set up in the app); once per order
+            const sent = await alertNewOrders(added, await loadAlertConfig().catch(() => ({})), sendAlert);
+            for (const s of sent) log(`Order alert ${s.ok ? 'sent' : 'NOT sent'}: ${s.symbol} by ${s.channel}${s.ok ? '' : ` (${s.error})`}`);
+          }
+          return settleAll(store);
+        }).catch((e) => log('Order track failed:', e.message));
       }
       log(`Scan finished (${mode}) in ${m.durationSec}s · ${results?.universe?.analyzed ?? '?'} stocks · plan ${tp?.state || '—'}: ${tp ? `${tp.enter.length} enter, ${tp.active.length} in trade, ${tp.nextLong.length} buy / ${tp.nextShort.length} short candidates` : 'n/a'}`);
     } else if (m.type === 'error') {

@@ -15,6 +15,7 @@ import path from 'node:path';
 import { DATA_DIR, readJson, writeJson, istDate, istMinutes } from './util.js';
 import { ema } from './indicators.js';
 import { orderList } from '../../public/js/order-list.js';
+import { createHash } from 'node:crypto';
 
 const FILE = path.join(DATA_DIR, 'order-track', 'orders.json');
 const r2 = (x) => Math.round(x * 100) / 100;
@@ -22,14 +23,14 @@ export const SWING_MAX_DAYS = 15;
 
 export async function loadTrack() { return (await readJson(FILE)) || { orders: [] }; }
 
-/** Record every order currently on the Orders page (dedupe by key). Returns the number added. */
+/** Record every order currently on the Orders page (dedupe by key). Returns the NEW orders (as shown on the page). */
 export async function recordOrders(results, settings, nowMs = Date.now()) {
-  if (!results || results.simulatedAt) return 0;
+  if (!results || results.simulatedAt) return [];
   const { orders } = orderList(results, { settings, nowMs });
-  if (!orders.length) return 0;
+  if (!orders.length) return [];
   const book = await loadTrack();
   const have = new Set(book.orders.map((o) => o.key));
-  let added = 0;
+  const added = [];
   for (const o of orders) {
     if (have.has(o.key)) continue;
     const swing = o.kind === 'Swing';
@@ -40,10 +41,35 @@ export async function recordOrders(results, settings, nowMs = Date.now()) {
       costPct: swing ? settings.swingCostPct ?? 0.35 : settings.intradayCostPct ?? 0.15,
       status: 'waiting',
     });
-    added++;
+    added.push(o);
   }
-  if (added) await writeJson(FILE, book);
+  if (added.length) await writeJson(FILE, book);
   return added;
+}
+
+/**
+ * The alert text for one new order (email subject = the part before the first " | ").
+ * Plain ASCII "Rs" so it also fits an SMS. Pure (tested).
+ */
+export function orderAlertMessage(o) {
+  return [`ORDER TO PLACE: ${o.side} ${o.qty} ${o.symbol} (${o.product})`,
+    `${o.entry.label} Rs ${o.entry.price}`, `Stop-loss Rs ${o.stop}`, `Target Rs ${o.target}`, `Max loss Rs ${Math.round(o.maxLoss)}`, `Valid: ${o.validUntil}`,
+    ...o.steps.map((s, k) => `${k + 1}) ${s.replace(/₹/g, 'Rs ')}`), 'Check the live price in your broker first. Place it yourself; the app never sends orders.'].join(' | ');
+}
+
+/**
+ * Send each new order once on every enabled channel (email / SMS). `send` is the app's sendAlert;
+ * the idempotency key makes a provider drop accidental repeats. Never throws; returns a log per send.
+ */
+export async function alertNewOrders(orders, config, send) {
+  const out = [];
+  for (const o of orders) for (const channel of ['email', 'sms']) {
+    if (!config?.[`${channel}Enabled`]) continue;
+    const key = createHash('sha256').update(`order|${o.key}|${channel}`).digest('hex');
+    try { await send(channel, config, orderAlertMessage(o), key); out.push({ symbol: o.symbol, channel, ok: true }); }
+    catch (e) { out.push({ symbol: o.symbol, channel, ok: false, error: e.hint || (e.status ? `provider HTTP ${e.status}` : 'not confirmed') }); }
+  }
+  return out;
 }
 
 /** Settle a swing order against daily candles ({t,o,h,l,c}). Pure (tested). */

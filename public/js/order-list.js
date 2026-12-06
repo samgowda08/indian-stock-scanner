@@ -10,15 +10,35 @@ const tickUp = (x) => Math.ceil(x * 20 - 1e-9) / 20;     // NSE prices in ₹0.0
 const tickDown = (x) => Math.floor(x * 20 + 1e-9) / 20;
 const r2 = (x) => Math.round(x * 100) / 100;
 
+/** Intraday orders are held back when the prices behind them are older than this (minutes). */
+export const MAX_DATA_AGE_MIN = 10;
+
+/**
+ * How old the prices behind the plan are right now: minutes since the scan, plus how far the
+ * scan's last candle already lagged the clock. Unknown (no scan time) counts as too old.
+ */
+export function dataAge(R, nowMs = Date.now()) {
+  const tp = R?.tradePlan;
+  const at = Date.parse(R?.generatedAt);
+  if (!Number.isFinite(at)) return { ageMin: Infinity, lastBar: tp?.lastBar ?? null, state: tp?.state ?? null };
+  return { ageMin: Math.max(0, Math.round((nowMs - at) / 60000 + (tp?.delayMin || 0))), lastBar: tp?.lastBar ?? null, state: tp?.state ?? null };
+}
+
 export function orderList(R, { settings, nowMs = Date.now() } = {}) {
   const out = [], skipped = [];
   const cfg = settings || R?.settings || {};
   if (!R || R.simulatedAt) return { orders: out, skipped, note: 'Replays never produce orders.' };
   const tp = R.tradePlan;
 
-  // 1) intraday, live, validated, risk gate PASS
+  // 1) intraday, live, validated, risk gate PASS — and only while the signal is still valid and the
+  //    prices behind it are fresh (a signal is valid for one 5-minute candle: never chase an old one)
+  const age = dataAge(R, nowMs);
+  const session = tp?.target || tp?.today;
   for (const i of tp?.state === 'LIVE' ? tp.enter || [] : []) {
     if (i.risk?.verdict !== 'PASS' || !(i.risk.qty >= 1)) { skipped.push({ symbol: i.symbol, why: i.risk?.reasons?.[0] || 'Blocked by your risk rules' }); continue; }
+    const expires = i.validUntil && session ? Date.parse(`${session}T${i.validUntil}:00+05:30`) : NaN;
+    if (Number.isFinite(expires) && nowMs >= expires) { skipped.push({ symbol: i.symbol, why: `The signal expired at ${i.validUntil}. Do not chase it; wait for a new one.` }); continue; }
+    if (!(age.ageMin <= MAX_DATA_AGE_MIN)) { skipped.push({ symbol: i.symbol, why: `Prices are about ${Number.isFinite(age.ageMin) ? age.ageMin : '?'} minutes old. Wait for the next refresh before acting.` }); continue; }
     const buy = i.side === 1;
     out.push({
       key: `intraday|${i.symbol}|${i.key}`, symbol: i.symbol, name: i.name, kind: 'Intraday', product: 'Intraday (MIS)', side: buy ? 'BUY' : 'SELL (short)',

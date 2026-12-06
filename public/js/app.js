@@ -7,6 +7,7 @@ import { sparkline, thresholdLine, divergingBars, calibrationPlot, yearBars } fr
 import { renderStock, destroyCharts } from './stock.js';
 import { pageTrades } from './trades.js';
 import { ordersPage } from './orders-page.js';
+import { orderList } from './order-list.js';
 import { trackPage, rndPage } from './rnd-pages.js';
 import { portfolioPage, pulsePage } from './market-pages.js';
 import { swingChecksCell, swingResearchCard } from './trade-checks.js';
@@ -114,9 +115,19 @@ function checkNewSignals() {
     dp.items.some(i => i.symbol === a.symbol && i.stance === 'BUY' && preOpenBreakout(i.nextSession)));
   const freshDeep = deepAlerts.filter((a) => !seen.has(a.id));
   for (const a of deepAlerts) seen.add(a.id);
+  // ★ Orders: notify once for every new order that passed every check (the main thing to act on)
+  const ordersNow = state.results.simulatedAt ? [] : orderList(state.results, { settings: state.settings || state.results.settings }).orders;
+  const freshOrders = ordersNow.filter((o) => !seen.has(`order|${o.key}`));
+  for (const o of ordersNow) seen.add(`order|${o.key}`);
   const fresh = (live ? tp.enter : []).filter((i) => !seen.has(ideaId(i)));
   for (const i of tp.enter) seen.add(ideaId(i));
   if (!alertsPrimed) { alertsPrimed = true; return; } // signals already on screen at load are not "new"
+  for (const o of freshOrders) {
+    toast(h('div', null, h('strong', null, `★ ORDER: ${o.side} ${o.qty} ${o.symbol}`), h('div', { class: 'small' }, `${o.product} · ${o.entry.label} ${fmt.inr(o.entry.price)} · stop ${fmt.inr(o.stop)} · valid ${o.validUntil}`)), () => { location.hash = '#/orders'; });
+    if ('Notification' in window && Notification.permission === 'granted') {
+      try { new Notification(`★ Order to place: ${o.side} ${o.symbol}`, { body: `${o.qty} shares · ${o.entry.label} ₹${o.entry.price} · stop ₹${o.stop} · valid ${o.validUntil}`, tag: `order|${o.key}`, requireInteraction: true }); } catch { /* ignore */ }
+    }
+  }
   for (const a of freshDeep) {
     toast(h('div', null, h('strong', null, `${a.level === 'good' ? '▲' : '⛔'} ${a.symbol}`), h('div', { class: 'small' }, a.text)), () => { location.hash = `#/stock/${encodeURIComponent(a.symbol)}`; });
     if ('Notification' in window && Notification.permission === 'granted') {
