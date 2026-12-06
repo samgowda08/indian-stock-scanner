@@ -1,4 +1,5 @@
 import { fmt } from './util.js';
+import { tradeShortlist } from './trade-shortlist.js';
 
 export const definitions = {
   'Must buy': 'Highest-priority conditional long setup. Requires a top-decile outlook above 50%, at least 20 completed tests on this stock, positive average net return and profit factor of at least 1.5. The strategy must also have a profitable broader record.',
@@ -97,7 +98,13 @@ export function assess(results, stock, horizon, now = Date.now()) {
     'Reassess after today’s final close, when the next session’s setups and stops can be calculated.');
   if (session.provisional) return unavailable('There is insufficient history for a preliminary two-session assessment.');
   if (basis !== stock.date) return unavailable('The forecast basis and the latest completed stock candle differ.');
-  if (shortEntry && !entry) return output('Sell', 'Intraday short: ' + shortEntry.setup + ' triggered at ' + shortEntry.sigTime + ' IST.',
+  const shortlisted = side => {
+    const selection = tradeShortlist(results, clock);
+    return selection.target === session.date ? selection.rows.find(r => r.idea.symbol === stock.s && r.idea.side === side) : null;
+  };
+  const watch = row => output('Hold', 'This setup is on the watchlist.',
+    row?.reasons?.length ? row.reasons.join('. ') + '.' : 'Wait for a confirmed entry on the tested shortlist.');
+  if (shortEntry && !entry && shortlisted(-1)?.reasons.length === 0) return output('Sell', 'Intraday short: ' + shortEntry.setup + ' triggered at ' + shortEntry.sigTime + ' IST.',
     'Reference entry ' + fmt.inr(shortEntry.entry) + '. Buy-stop ' + fmt.inr(shortEntry.stop) +
     '. Entry expires at ' + shortEntry.validUntil + ' IST. Cover by 15:15.', history(shortEntry), shortEntry.score);
   const exit = maps.exits.get(stock.s)?.[0];
@@ -105,11 +112,14 @@ export function assess(results, stock, horizon, now = Date.now()) {
   const existing = maps.running.get(stock.s)?.[0];
   if (existing && !entry) return output('Hold', existing.strategy + ' already tracks a delivery position from ' + fmt.inr(existing.entry) + '.',
     'Initial stop ' + fmt.inr(existing.stop) + '. Review the trailing exit at the daily close.');
+  if (stock.closeIssue) return unavailable(stock.closeIssue);
   if (stock.short || !Number.isFinite(prob) || !Number.isFinite(rank)) return unavailable('There is insufficient history for a model-backed entry assessment.');
   const swing = maps.buys.get(stock.s)?.find(s => s.setupDate === basis && !s.alreadyRunning);
   // Daily setups target the following open. During the live session use confirmed intraday events.
-  const setup = entry || (!live && results.market.regime.buySetupsActive ? swing : null);
-  if (setup) {
+  if (entry || (!live && results.market.regime.buySetupsActive && swing)) {
+    const ticket = shortlisted(1);
+    if (!ticket || ticket.reasons.length) return watch(ticket);
+    const setup = ticket.idea;
     const stats = entry ? history(entry) : setup.stats;
     const broad = entry ? entry.evidence?.strategy : maps.universe.get(setup.key)?.recent;
     const strong = rank >= 0.90 && prob > 0.5 && stats?.n >= 20 && stats.pf >= 1.5 && stats.exp > 0 &&
@@ -123,6 +133,7 @@ export function assess(results, stock, horizon, now = Date.now()) {
     return { ...call, broad, broadPeriod: entry ? 'Intraday universe, available five-minute history' : 'Universe-wide strategy, trailing 12 months',
       riskPct: setup.entry > 0 && setup.stop > 0 ? (setup.entry - setup.stop) / setup.entry * 100 : null };
   }
+  if (shortEntry) return watch(shortlisted(-1));
   return output('Hold', stock.rl ? 'Daily indicators lean ' + stock.rl.toLowerCase() + '. No qualifying long entry is confirmed.' : 'No qualifying long entry is confirmed.',
     results.market.regime.buySetupsActive ? 'Wait for a tested entry or a recorded exit signal.' : 'Swing entries require more than half of the breadth universe above its 50-day average.');
 }

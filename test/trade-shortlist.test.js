@@ -41,3 +41,18 @@ test('qualified swing tickets require a future entry window and pass all stock a
   assert.ok(tradeShortlist(r,now).rows[0].reasons.length);
   assert.equal(tradeShortlist(r,Date.parse('2026-12-04T09:16:00+05:30')).rows.length,0);
 });
+
+test('a confirmed intraday short needs a fresh quote and expires at the end of its entry window', () => {
+  const target='2026-12-04', basis='2026-12-03', now=Date.parse(target+'T10:21:00+05:30');
+  const stock={s:'ABC',date:basis,rt:-40,outcomes:{today:{n:80,up:35,down:44}}};
+  const entry={side:-1,symbol:stock.s,entry:100,stop:105,status:'ENTER NOW',suggested:true,
+    entryTime:'10:20',validUntil:'10:25',targetTest:{model:'paper-bracket-v1',n:21,avg:.3,pf:1.3,recentAvg:.2},evidence:{strategy:{n:50,exp:.2}}};
+  const r={stocks:[stock],settings,generatedAt:new Date(now).toISOString(),intraday:{ltps:{ABC:{t:now/1000}}},
+    plan:{today:{date:target,basis},tomorrow:{date:'2026-12-07'}},
+    tradePlan:{state:'LIVE',target,enter:[entry],nifty:{chgPct:-.4}}};
+  assert.deepEqual(tradeShortlist(r,now).rows[0].reasons,[]);
+  assert.equal(tradeShortlist(r,now).rows[0].levels.target,90);
+  assert.equal(tradeShortlist(r,now+4*60000).rows.length,0);
+  r.intraday.ltps.ABC.t-=700;
+  assert.equal(tradeShortlist(r,now).rows.length,0);
+});

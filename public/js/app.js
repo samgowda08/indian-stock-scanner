@@ -7,6 +7,8 @@ import { sparkline, thresholdLine, divergingBars, calibrationPlot, yearBars } fr
 import { renderStock, destroyCharts } from './stock.js';
 import { pageTrades } from './trades.js';
 import { selectionPage } from './selection.js';
+import { paperPage } from './paper.js';
+import { profitabilityCard, observedCard, accountsCard } from './signal-profitability.js';
 
 const app = $('#app');
 export const state = {
@@ -75,6 +77,7 @@ async function poll() {
     const { body } = await getJSON('/api/status');
     state.status = body;
     state.settings = body.settings;
+    document.getElementById('paper-page')?.dispatchEvent(new Event('paper-refresh'));
     renderHeader();
     const gen = body.results?.generatedAt || null;
     if (gen !== lastGen) {
@@ -141,6 +144,10 @@ async function render(dataChanged = false) {
   document.querySelectorAll('#tabs a[data-route]').forEach((a) => a.classList.toggle('active', a.dataset.route === r.name));
   const scrollY = sameRoute ? window.scrollY : 0;
   if (!sameRoute) destroyCharts();
+  if (r.name === 'paper') {
+    if (!sameRoute || !document.getElementById('paper-page')) app.replaceChildren(paperPage());
+    return;
+  }
   if (r.name === 'settings') {
     if (sameRoute && dataChanged) return;
     const settings = await pageSettings();
@@ -285,7 +292,7 @@ function pageDashboard(R) {
   const topBuys = card('Top swing buy setups', 'next session', R.swing.buys.length
     ? dataTable({ columns: [{ key: 'grade', label: '', sortable: false, render: (r) => gradeBadge(r.grade, r.score) }, { key: 'symbol', label: 'Stock', render: (r) => symCell(r.symbol) }, { key: 'strategy', label: 'Setup' }, { key: 'entry', label: 'Entry', num: true, render: (r) => fmt.inr(r.entry) }, { key: 'stop', label: 'Stop', num: true, render: (r) => fmt.inr(r.stop) }], rows: R.swing.buys.slice(0, 6), onRow: (r) => goStock(r.symbol) })
     : h('div', { class: 'empty-state' }, reg.buySetupsActive ? 'No stock passed every buy filter today.' : 'Paused: market breadth is below 50%.'));
-  const intraList = intraday.focusIsToday ? intraday.signals.filter((s) => s.stratStatus !== 'Losing').slice(0, 6) : [];
+  const intraList = intraday.focusIsToday ? intraday.signals.filter(s => s.eligible === true).slice(0, 6) : [];
   const topIntra = card(intraday.focusIsToday ? 'Intraday signals today' : 'Today’s intraday watchlist', null,
     intraday.focusIsToday
       ? dataTable({ columns: [{ key: 'status', label: 'Status', render: (r) => badge(r.status, r.status === 'ACTIVE' ? 'info' : r.status === 'STOP HIT' ? 'sell' : '') }, { key: 'symbol', label: 'Stock', render: (r) => symCell(r.symbol) }, { key: 'side', label: '', render: (r) => sideBadge(r.side) }, { key: 'entry', label: 'Entry', num: true, render: (r) => fmt.inr(r.entry) }, { key: 'pnlPct', label: 'P&L', num: true, render: (r) => delta(r.pnlPct) }], rows: intraList, onRow: (r) => goStock(r.symbol), empty: 'No signals yet today.' })
@@ -321,19 +328,20 @@ function pageToday(R) {
   // signals
   let sig = intraday.signals;
   if (state.ui.todaySide !== 'all') sig = sig.filter((s) => (state.ui.todaySide === 'long' ? s.side === 1 : s.side === -1));
-  if (state.ui.todayHideLosing) sig = sig.filter((s) => s.stratStatus !== 'Losing');
+  if (state.ui.todayHideLosing) sig = sig.filter(s => s.eligible === true);
   const sigTitle = intraday.focusIsToday ? `Intraday signals · ${dateLabel(intraday.focus)}` : `Last session's signals · ${dateLabel(intraday.focus)} (review)`;
   const sigCard = card(sigTitle, `${intraday.analyzed} liquid stocks scanned · position size uses ${fmt.pctPlain(settings.riskPerTradePct, 1)} risk of ₹${fmt.int(settings.capital)} (≤ 5× intraday leverage)`,
     h('div', { class: 'toolbar' },
       segmented([['all', 'All'], ['long', 'Long'], ['short', 'Short']], state.ui.todaySide, (v) => { state.ui.todaySide = v; rerender(); }),
-      h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: state.ui.todayHideLosing, onchange: (e) => { state.ui.todayHideLosing = e.target.checked; rerender(); } }), 'Hide strategies with a losing track record'),
+      h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: state.ui.todayHideLosing, onchange: (e) => { state.ui.todayHideLosing = e.target.checked; rerender(); } }), 'Only setups that pass strategy and stock checks'),
+      h('a', { href: '#/accuracy' }, 'Compare signal profitability'),
     ),
     dataTable({
       columns: [
         { key: 'status', label: 'Status', render: (r) => badge(r.status, r.status === 'ACTIVE' ? 'info' : r.status === 'PENDING' ? 'warn' : r.status === 'STOP HIT' ? 'sell' : '') },
         { key: 'score', label: 'Score', num: true, render: (r) => h('span', null, gradeBadge(r.grade, r.score), ' ', h('span', { class: 'num' }, r.score)) },
         { key: 'symbol', label: 'Stock', render: (r) => symCell(r.symbol, r.name) },
-        { key: 'strategy', label: 'Setup', render: (r) => h('div', null, sideBadge(r.side), ' ', r.strategy, h('div', { class: 'small muted' }, statusBadge(r.stratStatus), ` PF ${fmt.num(r.stratPf)} (all stocks)`)) },
+        { key: 'strategy', label: 'Setup', render: (r) => h('div', null, r.eligible ? sideBadge(r.side) : badge(r.side === 1 ? 'Research long' : 'Research short', 'ghost'), ' ', r.strategy, h('div', { class: 'small muted' }, statusBadge(r.stratStatus), ` · Stock check ${r.validated ? 'passed' : 'insufficient or negative'}`)) },
         { key: 'sigTime', label: 'Signal', render: (r) => r.sigTime },
         { key: 'entry', label: 'Entry', num: true, render: (r) => h('div', null, fmt.inr(r.entry), h('div', { class: 'small muted' }, r.entryTime ? `at ${r.entryTime}` : 'next 5-min open')) },
         { key: 'stop', label: 'Stop', num: true, render: (r) => h('div', null, fmt.inr(r.stop), h('div', { class: 'small muted' }, `risk ${fmt.pctPlain(r.riskPct, 2)}`)) },
@@ -345,14 +353,14 @@ function pageToday(R) {
         { key: 'qty', label: 'Qty', num: true, sortable: false, render: (r) => qtyCell(r.entry, r.stop, state.settings, state.settings?.intradayLeverage || 5) },
       ],
       rows: sig, onRow: (r) => goStock(r.symbol), maxHeight: true,
-      empty: intraday.focusIsToday ? 'No setups have triggered yet. Only "stocks in play" (heavy opening volume) in the direction of their daily trend qualify — on quiet days there may be none.' : 'No setups on the last session.',
+      empty: state.ui.todayHideLosing ? 'No qualifying setups for this session and side. Clear the evidence filter to inspect research signals.' : 'No matching signals for this session and side.',
     }));
   // watchlist
   let watch = intraday.watch;
   if (state.ui.watchBias !== 'all') watch = watch.filter((w) => w.bias === state.ui.watchBias);
   const planDate = plan.today.state === 'CLOSED' ? plan.tomorrow.date : plan.today.state === 'MARKET_CLOSED' ? plan.tomorrow.date : plan.today.date;
-  const watchCard = card(`Session plan · levels for ${dateLabel(planDate)}`, 'from the last completed daily candle',
-    h('p', { class: 'small muted' }, 'Long idea: buy above the previous-day high (PDH) if price holds above VWAP; short idea: sell below the previous-day low (PDL). Stops are 0.3× daily ATR beyond the level; objective 2R. Bias combines the daily technical rating with the model outlook. Narrow CPR and NR7/inside-bar days often trend.'),
+  const watchCard = card(`Technical watch levels · ${dateLabel(planDate)}`, 'research only',
+    h('p', { class: 'small muted' }, 'These reference levels use the previous session’s range and volatility. The trade plan shows entries that pass the profitability checks.'),
     h('div', { class: 'toolbar' }, segmented([['all', 'All'], ['LONG', 'Long bias'], ['SHORT', 'Short bias'], ['NEUTRAL', 'Neutral']], state.ui.watchBias, (v) => { state.ui.watchBias = v; rerender(); })),
     dataTable({
       columns: [
@@ -513,6 +521,8 @@ function pageScreener(R) {
   if (f.signal === 'run') rows = rows.filter((s) => s.run.length);
   if (f.signal === 'exit') rows = rows.filter((s) => s.exit);
   if (f.signal === 'a200') rows = rows.filter((s) => s.a200);
+  if (f.signal === 'leader') rows = rows.filter(s => !s.stale && s.research?.relative[1]?.nifty > 0 && s.research?.relative[1]?.sector > 0);
+  if (f.signal === 'warnings') rows = rows.filter(s => s.research?.risks.length);
   if (f.outlook === 'top') rows = rows.filter((s) => s.pNr >= 0.9);
   if (f.outlook === 'bottom') rows = rows.filter((s) => s.pNr <= 0.1);
   const set = (k) => (e) => { state.ui.screener[k] = e.target.value; rerender(); };
@@ -524,6 +534,7 @@ function pageScreener(R) {
     { key: 'r5', label: '1W', num: true, render: (s) => delta(s.r5, { dp: 1, plain: true }) },
     { key: 'r20', label: '1M', num: true, render: (s) => delta(s.r20, { dp: 1, plain: true }) },
     { key: 'r60', label: '3M', num: true, render: (s) => delta(s.r60, { dp: 1, plain: true }) },
+    { key: 'relative', label: '3M vs NIFTY', num: true, sort: s => s.research?.relative[1]?.nifty, render: s => delta(s.research?.relative[1]?.nifty, { suffix: ' pp' }) },
     { key: 'h52', label: 'vs 52w high', num: true, render: (s) => fmt.pct(s.h52, 1) },
     { key: 'rsi', label: 'RSI', num: true, render: (s) => fmt.num(s.rsi, 0) },
     { key: 'adx', label: 'ADX', num: true, render: (s) => fmt.num(s.adx, 0) },
@@ -543,7 +554,7 @@ function pageScreener(R) {
         h('input', { type: 'text', placeholder: 'Filter by symbol or name', value: f.q, oninput: (e) => { state.ui.screener.q = e.target.value; clearTimeout(pageScreener.t); pageScreener.t = setTimeout(() => { rerender(); const el = document.querySelector('.toolbar input[type=text]'); if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } }, 250); } }),
         h('select', { onchange: set('sector'), 'aria-label': 'Sector' }, h('option', { value: '' }, 'All sectors'), sectors.map((s) => h('option', { value: s, selected: f.sector === s }, s))),
         h('select', { onchange: set('rating'), 'aria-label': 'Rating' }, h('option', { value: '' }, 'Any rating'), ['Strong Buy', 'Buy', 'Neutral', 'Sell', 'Strong Sell'].map((s) => h('option', { value: s, selected: f.rating === s }, s))),
-        h('select', { onchange: set('signal'), 'aria-label': 'Signals' }, [['', 'Any signal'], ['buy', 'Has BUY setup'], ['run', 'Running trade'], ['exit', 'Exit alert'], ['a200', 'Above 200-EMA']].map(([v, l]) => h('option', { value: v, selected: f.signal === v }, l))),
+        h('select', { onchange: set('signal'), 'aria-label': 'Signals' }, [['', 'Any signal'], ['buy', 'Has BUY setup'], ['run', 'Running trade'], ['exit', 'Exit alert'], ['a200', 'Above 200-EMA'], ['leader', 'Beating NIFTY and sector over 3M'], ['warnings', 'Has chart or turnover warning']].map(([v, l]) => h('option', { value: v, selected: f.signal === v }, l))),
         h('select', { onchange: set('outlook'), 'aria-label': 'Outlook' }, [['', 'Any outlook'], ['top', 'Next session: top 10%'], ['bottom', 'Next session: bottom 10%']].map(([v, l]) => h('option', { value: v, selected: f.outlook === v }, l))),
       ),
       dataTable({ columns: cols, rows, sortKey: 'rt', onRow: (s) => goStock(s.s), maxHeight: true })),
@@ -572,6 +583,8 @@ function pageLab(R) {
   const intraCards = it.map((s) => card(s.name, `${s.side === 1 ? 'Long' : 'Short'} · ${s.family}`,
     h('div', { class: 'toolbar' }, statusBadge(s.status)),
     h('p', { class: 'small' }, s.rule),
+    R.intraday.audit?.current[s.key] ? h('p', { class: 'small muted' },
+      `Through the previous close: ${R.intraday.audit.current[s.key].days} active sessions. Average net return per active day across the latest ten: ${fmt.pct(R.intraday.audit.current[s.key].recent)}. Prior history-screen passes: ${R.intraday.audit.current[s.key].support.n} trades, averaging ${fmt.pct(R.intraday.audit.current[s.key].support.avg)}.`) : null,
     statTable([{ label: `Last ~60 sessions (${R.intraday.analyzed} stocks)`, s: s.stats || { n: 0 } }])));
   return h('div', null,
     pageHead('Strategy lab', `Every rule is backtested on ${R.universe.label} with realistic Indian costs (swing ${R.settings.swingCostPct}% / intraday ${R.settings.intradayCostPct}% round trip), entering on the bar after the signal, stop assumed hit first when stop and target share a bar.`),
@@ -589,7 +602,9 @@ function pageAccuracy(R) {
   const tile = (label, value, sub) => h('div', { class: 'tile' }, h('div', { class: 'label' }, label), h('div', { class: 'value' }, value), sub ? h('div', { class: 'small muted' }, sub) : null);
   const valid = v ? h('div', null,
     h('div', { class: 'tiles' },
-      tile('Top 10% picks', delta(v.topDecile?.avgRetPct, { dp: 3 }), `avg return per ${hk === 'h5' ? '5 days' : 'day'}`),
+      tile('Beat-median accuracy', fmt.pctPlain(v.accuracy, 2), fmt.int(v.n) + ' stock predictions across ' + v.days + ' sessions'),
+      tile('Probability error', fmt.num(v.brier, 4), 'Brier score · a constant 50% forecast scores 0.2500'),
+      tile('Top 10% picks', delta(v.topDecile?.avgRetPct, { dp: 3 }), `before costs per ${hk === 'h5' ? '5 days' : 'day'}`),
       tile('Bottom 10% picks', delta(v.bottomDecile?.avgRetPct, { dp: 3 }), 'avg return'),
       tile('Universe average', delta(v.universeAvgRetPct, { dp: 3 }), 'all stocks'),
       tile('Spread t-stat', fmt.num(v.spreadT, 2), Math.abs(v.spreadT) >= 2 ? 'statistically significant' : 'not significant'),
@@ -612,7 +627,9 @@ function pageAccuracy(R) {
     columns: [
       { key: 'target', label: 'Session', render: (s) => dateLabel(s.target, true) },
       { key: 'horizon', label: 'Made', render: (s) => (s.pending ? badge('awaiting result', 'warn') : `from ${dateLabel(s.ref)}`) },
-      { key: 'n', label: 'Stocks', num: true },
+      { key: 'n', label: 'Stocks graded', num: true, render: s => s.pending ? '—' : s.frozen ? s.n + ' / ' + s.frozen : s.n },
+      { key: 'accuracy', label: 'Beat-median accuracy', num: true, render: s => s.version === 'preopen-relative-v2' ? fmt.pctPlain(s.accuracy) : '—' },
+      { key: 'brier', label: 'Brier score', num: true, render: s => s.version === 'preopen-relative-v2' ? fmt.num(s.brier, 4) : '—' },
       { key: 'top10RetPct', label: 'Top 10 picks', num: true, render: (s) => (s.pending ? '—' : delta(s.top10RetPct)) },
       { key: 'bottom10RetPct', label: 'Bottom 10', num: true, render: (s) => (s.pending ? '—' : delta(s.bottom10RetPct)) },
       { key: 'allRetPct', label: 'All stocks', num: true, render: (s) => (s.pending ? '—' : delta(s.allRetPct)) },
@@ -622,13 +639,13 @@ function pageAccuracy(R) {
   const wins = done.filter((s) => s.top10RetPct > s.bottom10RetPct).length;
   const J = R.journal || { days: [], totals: null };
   const jt = J.totals;
-  const journalCard = card('Live intraday journal', 'suggested trades only · rules frozen on 3 Dec 2026, so every session here is out-of-sample',
+  const journalCard = card('Session replay journal', 'paper outcomes for setups eligible under each saved scan’s rules',
     jt ? h('div', { class: 'tiles', style: { marginBottom: '10px' } },
       h('div', { class: 'tile' }, h('div', { class: 'label' }, 'Trades'), h('div', { class: 'value' }, fmt.int(jt.trades)), h('div', { class: 'small muted' }, `${jt.sessions} sessions`)),
       h('div', { class: 'tile' }, h('div', { class: 'label' }, 'Win rate'), h('div', { class: 'value' }, fmt.pctPlain((jt.wins / jt.trades) * 100, 0))),
       h('div', { class: 'tile' }, h('div', { class: 'label' }, 'Net result'), h('div', { class: 'value' }, fmt.r(jt.netR)), h('div', { class: 'small muted' }, 'sum of R (1R = planned risk)')),
       h('div', { class: 'tile' }, h('div', { class: 'label' }, 'Avg per trade'), h('div', { class: 'value' }, delta(jt.avgPct)), h('div', { class: 'small muted' }, 'after costs')),
-    ) : h('p', { class: 'muted' }, 'No completed sessions yet. Every suggested intraday trade from 3 Dec 2026 onward is recorded here automatically while the app runs.'),
+    ) : h('p', { class: 'muted' }, 'No completed eligible paper trades in the saved sessions.'),
     dataTable({
       columns: [
         { key: 'date', label: 'Session', render: (d) => h('span', null, dateLabel(d.date, true), d.final ? '' : h('span', { class: 'muted small' }, ' (in progress)')) },
@@ -640,10 +657,19 @@ function pageAccuracy(R) {
     }));
   return h('div', null,
     pageHead('Prediction accuracy', 'Out-of-sample validation (walk-forward, the model never saw these days) plus a live record of predictions frozen before each session.'),
+    R.closeVerification ? card('NSE closing-price check', dateLabel(R.closeVerification.date, true),
+      h('p', null, R.closeVerification.available ?
+        R.closeVerification.matched + ' of ' + R.closeVerification.compared + ' comparable closing prices agree to the paisa. ' +
+        (R.closeVerification.total - R.closeVerification.compared) + ' stocks have no comparable price.' :
+        'The official daily closing-price file is unavailable.'),
+      h('p', {class:'small muted'}, 'A new trade requires a matching NSE EQ close for the forecast basis.')) : null,
+    profitabilityCard(R.intraday.audit, R.intraday.stockStats),
+    h('div', { class: 'section' }, accountsCard(J)),
+    h('div', { class: 'section' }, observedCard(J)),
     h('div', { class: 'toolbar' }, segmented(Object.entries(names), hk, (x) => { state.ui.accH = x; rerender(); })),
     card(`${names[hk]} · walk-forward test on the last 252 sessions`, `trained on ${fmt.int(m?.trainRows)} samples`, valid),
     h('div', { class: 'section' }, card('Live track record', done.length ? `top 10 beat bottom 10 on ${wins} of ${done.length} sessions` : null,
-      h('p', { class: 'small muted' }, 'Each session the app freezes its ranking before the market opens (or after the previous close) and grades it once the session closes. This cannot be edited afterwards.'),
+      h('p', { class: 'small muted' }, 'Only rankings saved before the session open qualify. Accuracy counts correct calls on beating the median close-to-close return among graded stocks. Brier score measures probability error. Lower is better and a constant 50% forecast scores 0.2500. Basket returns are before trading costs.'),
       scTable)),
     h('div', { class: 'section' }, journalCard),
     h('div', { class: 'section' }, card('What drives the model', `${names[hk]} · top weights (standardised)`, dataTable({
@@ -690,7 +716,9 @@ async function pageSettings() {
   const form = h('form', { onsubmit: async (e) => {
     e.preventDefault();
     const fd = new FormData(e.target);
-    const patch = Object.fromEntries([...fd.entries()].map(([k, v]) => [k, k === 'universe' ? v : Number(v)]));
+    const TEXT = new Set(['universe', 'blockedSymbols']);
+    const patch = Object.fromEntries([...fd.entries()].filter(([k]) => k !== 'allowShort').map(([k, v]) => [k, TEXT.has(k) ? v : Number(v)]));
+    patch.allowShort = !!e.target.elements.allowShort?.checked;
     const { body: res } = await getJSON('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch) });
     msg.textContent = res.rescan ? 'Saved. A full refresh has started with the new settings.' : 'Saved.';
     poll();
@@ -705,6 +733,10 @@ async function pageSettings() {
   field('swingMinValueCr', 'Swing: min avg traded value (₹ Cr/day)', 'Liquidity filter for swing setups.', num('swingMinValueCr', '0.5')),
   field('intradayMinValueCr', 'Intraday: min avg traded value (₹ Cr/day)', 'Intraday needs deep liquidity.', num('intradayMinValueCr', '1')),
   field('intradayCount', 'Intraday: number of stocks', 'Most liquid names that get 5-minute data.', num('intradayCount', '10')),
+  field('maxDailyLossInr', 'Daily loss limit (₹)', '0 = 3 × your max loss per trade. Once the day\'s trades could lose this much at their stops, new ENTER NOW ideas are BLOCKED.', num('maxDailyLossInr', '100')),
+  field('maxTradesPerDay', 'Max intraday trades per day', 'Further ENTER NOW ideas are BLOCKED once this many have been suggested and entered today.', num('maxTradesPerDay', '1')),
+  field('allowShort', 'Allow intraday short selling', 'Off = every SHORT SELL entry is BLOCKED. Intraday (MIS) only; check your broker allows it.', h('input', { type: 'checkbox', id: 'f-allowShort', name: 'allowShort', checked: s.allowShort !== false })),
+  field('blockedSymbols', 'Never trade these stocks', 'Comma-separated NSE symbols, e.g. YESBANK, IDEA. Their entries are BLOCKED.', h('input', { type: 'text', id: 'f-blockedSymbols', name: 'blockedSymbols', value: s.blockedSymbols || '', placeholder: 'e.g. YESBANK, IDEA' })),
   field('intradayLeverage', 'Intraday leverage cap (×)', 'Brokers allow up to 5× (MIS) on liquid stocks; some allow less. Quantity is still sized by your risk %.', num('intradayLeverage', '1')),
   field('autoRefreshMin', 'Auto-refresh during market hours (min)', '0 turns it off. Full refresh runs every 30 minutes and after the close.', num('autoRefreshMin', '1')),
   field('historyYears', 'History for backtests (years)', '5 years gives more trades per stock.', num('historyYears', '1')),

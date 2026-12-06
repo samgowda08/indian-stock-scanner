@@ -8,7 +8,8 @@
 // promising but NOT statistically proven — the app shows the live track record for each stock.
 import { ema, rsi, sma, vwap } from '../indicators.js';
 import { pivots } from '../levels.js';
-import { backtest, tradeStats, targetEvidence } from '../backtest.js';
+import { backtest, tradeStats } from '../backtest.js';
+import { paperBracketEvidence } from '../paper-bracket.js';
 import { istDate, istMinutes } from '../util.js';
 
 const M = (hh, mm) => hh * 60 + mm;
@@ -172,7 +173,7 @@ export function analyzeIntraday(prep, { costPct = 0.15, liveDate = null, focusDa
       lastOfSession: (i) => i === X.sessEnd[i] && X.d[i] !== liveDate,
     };
     const bt = backtest(X, signals, options);
-    const hist = bt.trades.filter((tr) => X.d[tr.entryIdx] !== focus);
+    const hist = bt.trades.filter((tr) => X.d[tr.exitIdx] < focus);
     const todayTrades = bt.trades.filter((tr) => X.d[tr.entryIdx] === focus);
     let todaySignal = null;
     // a signal on the focus session that has not been entered yet (pending next bar)
@@ -181,7 +182,7 @@ export function analyzeIntraday(prep, { costPct = 0.15, liveDate = null, focusDa
     const sigIdxToday = [];
     for (let i = 0; i < n; i++) if (signals[i] && X.d[i] === focus) sigIdxToday.push(i);
     results[strat.key] = {
-      targetTest: todaySignal ? targetEvidence(X, signals, options, tr => X.d[tr.entryIdx] < focus) : null,
+      targetTest: todaySignal ? paperBracketEvidence(X, hist, costPct) : null,
       stats: tradeStats(hist), trades: hist, todayTrades,
       open: bt.open && X.d[bt.open.entryIdx] === focus ? bt.open : null,
       pending: todaySignal, todaySignalIdx: sigIdxToday, signals,

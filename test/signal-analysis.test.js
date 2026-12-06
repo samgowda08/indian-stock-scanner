@@ -5,18 +5,21 @@ import { assess, comparableSessions } from '../public/js/signal-analysis.js';
 const time = Date.parse('2026-12-03T19:00:00+05:30');
 const basis = '2026-12-03';
 const stats = { n: 20, pf: 1.5, exp: .25 };
-const stock = { s: 'ABC', date: basis, pN: .56, pNr: .95, pT: .48, pTr: .4 };
+const sample = { n:40, up:21, down:19 };
+const targetTest = { n:21, avg:1, pf:1.5, recentAvg:.4 };
+const stock = { s: 'ABC', date: basis, pN: .56, pNr: .95, pT: .48, pTr: .4, rt:40, outcomes:{today:sample,tomorrow:sample} };
 function snapshot() {
   return {
+    stocks:[stock], settings:{capital:100000,riskPerTradePct:1,swingCostPct:.35,intradayCostPct:.15,intradayLeverage:1},
     generatedAt: new Date(time).toISOString(),
     plan: { today: { date: basis, state: 'CLOSED', basis: '2026-12-02' },
       tomorrow: { date: '2026-12-04', basis, horizon: 'h1' } },
-    tradePlan: { today: basis, state: 'POST', done: [], active: [], enter: [] },
+    tradePlan: { today: basis, target:'2026-12-04', planReady:true, state: 'POST', done: [], active: [], enter: [] },
     intraday: { ltps: { ABC: { t: Date.parse(basis + 'T15:25:00+05:30') / 1000 } } },
     market: { regime: { buySetupsActive: true } },
     strategies: { swing: [{ key: 'BRK_L', recent: stats }] },
     swing: { buys: [{ symbol: 'ABC', setupDate: basis, key: 'BRK_L', strategy: 'Breakout',
-      entry: 100, stop: 90, stats, score: 80 }], exits: [], running: [] },
+      side:1, entry: 100, stop: 90, stats, recent:stats, targetTest:{...targetTest}, score: 80 }], exits: [], running: [] },
   };
 }
 test('strong conditional setup requires evidence and stays on the intended session', () => {
@@ -27,6 +30,8 @@ test('strong conditional setup requires evidence and stays on the intended sessi
   assert.equal(assess(r, stock, 'tomorrow', time + 86400000).label, 'Unavailable');
   r.swing.buys[0].stats = { ...stats, n: 19 };
   assert.equal(assess(r, stock, 'tomorrow', time).label, 'Buy');
+  r.swing.buys[0].targetTest.recentAvg = -.1;
+  assert.equal(assess(r, stock, 'tomorrow', time).label, 'Hold');
   r.plan.tomorrow.provisional = true;
   assert.equal(assess(r, stock, 'tomorrow', time).label, 'Hold');
 });
@@ -45,9 +50,11 @@ test('expired and delayed intraday entries cannot earn a buy label', () => {
   r.plan.today.state = 'LIVE';
   r.generatedAt = new Date(instant).toISOString();
   r.intraday = { ltps: { ABC: { t: instant / 1000 } } };
-  Object.assign(r.tradePlan, { state: 'LIVE', delayMin: 0, enter: [{ symbol: 'ABC', side: 1, suggested: true,
+  Object.assign(r.tradePlan, { state: 'LIVE', target:basis, nifty:{chgPct:.2}, delayMin: 0, enter: [{ symbol: 'ABC', side: 1, suggested: true,
+    status:'ENTER NOW', evidence:{strategy:stats}, targetTest:{...targetTest,model:'paper-bracket-v1'},
     setup: 'Breakout', entryTime: '10:20', validUntil: '10:25', entry: 100, stop: 90 }] });
   const s = { ...stock, date: r.plan.today.basis };
+  r.stocks = [s];
   assert.equal(assess(r, s, 'today', instant).label, 'Buy');
   assert.equal(assess(r, s, 'today', instant + 120000).label, 'Hold');
   assert.equal(assess(r, s, 'today', instant + 360000).label, 'Unavailable');

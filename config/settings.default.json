@@ -11,5 +11,9 @@
   "historyYears": 5,
   "autoRefreshMin": 5,
   "concurrency": 6,
-  "intradayLeverage": 5
+  "intradayLeverage": 5,
+  "maxDailyLossInr": 0,
+  "maxTradesPerDay": 3,
+  "allowShort": true,
+  "blockedSymbols": ""
 }

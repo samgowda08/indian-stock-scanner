@@ -28,6 +28,9 @@ function candidates(results, mode) {
 
 export function selectionPage(results, ui) {
   const { plan, market, universe } = results;
+  const audit = results.intraday.audit;
+  const eligible = audit?.buckets.find(row => row.scheme === 'Stock and strategy');
+  const previous = (audit?.buckets || []).filter(row => row.scheme === 'Previous');
   const stocks = new Map(results.stocks.map(stock => [stock.s, stock]));
   const index = market.indices.find(item => !item.error && item.spark?.length);
   const panel = h('section', { class: 'card selection-panel', 'aria-label': 'Trade candidates' });
@@ -63,7 +66,17 @@ export function selectionPage(results, ui) {
       h('div', null, h('h1', null, 'Stock selection'), h('p', null, fmt.int(universe.analyzed), ' of ', fmt.int(universe.total),
         ' stocks analysed · Updated ', istTime(results.generatedAt))),
       index ? h('div', { class: 'selection-index' }, h('div', null, h('span', null, index.name), h('strong', null, fmt.num(index.ltp)), h('span', null, fmt.pct(index.chgPct))), sparkline(index.spark, { color: 'currentColor' })) : null),
-    shortlistPanel(results), signalBoard(results, ui), panel,
+    shortlistPanel(results),
+    h('p', { class: 'small' }, h('a', { href: '#/paper' }, 'Open automated paper trading and configure email or SMS alerts')),
+    h('section', { class: 'card' }, h('div', { class: 'card-head' }, h('h2', null, 'Intraday evidence')),
+      h('p', null, !audit?.first ? 'Run a scan to calculate signal profitability.' : eligible
+        ? `In the historical replay, ${eligible.wins} of ${eligible.n} qualifying setups won. Average after costs was ${fmt.pct(eligible.avg)} per setup.`
+        : 'No setup passed both profitability checks in the historical replay. Profitability of the revised selection remains unmeasured.'),
+      audit?.first && previous.length ? h('p', { class: 'small muted' }, `Previous labels · ${dateLabel(audit.first)} to ${dateLabel(audit.last)} · average per simulated trade after costs`,
+        h('br'), ['Promising', 'Unproven', 'Losing'].map(label => previous.find(r => r.label === label)).filter(Boolean)
+          .map(r => `${r.label} ${fmt.pct(r.avg)} (${r.n} trades)`).join(' · ')) : null,
+      h('a', { href: '#/accuracy' }, 'Compare profitable and losing signals by label')),
+    signalBoard(results, ui), panel,
     h('nav', { class: 'selection-links', 'aria-label': 'Analysis tools' },
       h('a', { href: '#/trades' }, 'Intraday entries and exits'),
       h('a', { href: '#/swing' }, 'Swing trade plans'),

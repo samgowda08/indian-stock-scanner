@@ -16,7 +16,7 @@ export function ticketAmounts(entry, stop, side, settings, intraday) {
 
 export function evidenceChecks(test) {
   const reasons = [];
-  if (!test || test.n < 20) reasons.push('Fewer than 20 completed trades for this stock and exit rule');
+  if (!(test?.n >= 20)) reasons.push('Fewer than 20 completed trades for this stock and exit rule');
   if (!(test?.avg > 0 && test?.pf >= 1.2)) reasons.push('Net expectancy or profit factor below threshold');
   if (!(test?.recentAvg > 0)) reasons.push('Latest third of completed tests lacks positive net expectancy');
   if (test?.open) reasons.push('The tested variant already tracks an open position');
@@ -38,19 +38,22 @@ export function tradeShortlist(R, now = Date.now()) {
   const rows = [];
   for (const idea of source) {
     const stock = stocks.get(idea.symbol);
-    if (!stock || stock.stale || stock.short || stock.date !== session.basis) continue;
+    if (!stock || stock.closeIssue || stock.stale || stock.short || stock.date !== session.basis || ![1,-1].includes(idea.side)) continue;
     if (pre && (idea.setupDate !== session.basis || idea.alreadyRunning || stock.run?.length)) continue;
     if (live) {
       const stamp = R.intraday.ltps?.[stock.s]?.t * 1000;
       const start = Date.parse(target + 'T' + idea.entryTime + ':00+05:30');
       const end = Date.parse(target + 'T' + idea.validUntil + ':00+05:30');
+      const age = now - Date.parse(R.generatedAt);
       if (!(idea.suggested && idea.status === 'ENTER NOW' && now >= start && now < end &&
-        now >= stamp && now - stamp < 660000 && now - Date.parse(R.generatedAt) < 360000)) continue;
+        now >= stamp && now - stamp < 660000 && age >= 0 && age < 360000)) continue;
     }
     const side = idea.side;
     const levels = ticketAmounts(idea.entry, idea.stop, side, R.settings, live);
     if (!levels) continue;
     const test = idea.targetTest, reasons = evidenceChecks(test);
+    if (live && test?.model !== 'paper-bracket-v1') reasons.push('Awaiting replay with the paper account’s exit rules');
+    if (live && test?.incomplete > 0) reasons.push('Missing five-minute candles leave historical trade outcomes unresolved');
     const broad = live ? idea.evidence?.strategy : idea.recent;
     if (!(broad?.n >= 20 && broad.exp > 0)) reasons.push('Wider strategy record has insufficient positive evidence');
     if (pre && !R.market.regime.buySetupsActive) reasons.push('Market breadth filter is closed');
@@ -82,9 +85,10 @@ function ticketCard(row) {
     h('p',null,live ? 'Cover or sell by 15:15 IST if neither level is reached.' : 'Exit earlier on a bearish daily Supertrend flip or after 60 sessions.'),
     h('p',null,'Session direction: ' + direction(sample) + (sample?.n >= 20 ? ' · rise ' + fmt.prob(sample.up/sample.n) +
       ' · fall ' + fmt.prob(sample.down/sample.n) + ' (' + sample.n + ' comparable sessions, open to close).' : '.')),
-    h('p',null,'Chart: ' + stock.rl + ' · RSI ' + fmt.num(stock.rsi,0) + ' · ADX ' + fmt.num(stock.adx,0) + ' · volume ' + fmt.num(stock.vr,1) + '× average.'),
-    test?.n ? h('p',null,'Same stock, same rule: ' + test.n + ' closed trades, ' + test.wins + ' net winners, ' + test.targets +
+    h('p',null,'Daily indicator rating: ' + stock.rl + ' · RSI ' + fmt.num(stock.rsi,0) + ' (momentum) · ADX ' + fmt.num(stock.adx,0) + ' (trend strength) · volume ' + fmt.num(stock.vr,1) + '× average.'),
+    test?.n ? h('p',null,'Historical replay for this stock and rule used ' + test.n + ' closed trades, with ' + test.wins + ' net winners (' + fmt.prob(test.wins/test.n) + '), ' + test.targets +
       ' take-profit exits (' + fmt.prob(test.targets/test.n) + '). Profit factor ' + fmt.num(test.pf) + '. Average net return ' + fmt.pct(test.avg) + ', latest ' + test.recentN + ' trades ' + fmt.pct(test.recentAvg) + '.') : null,
+    live ? h('p',{class:'small muted'},'Replay uses the entry candle’s open. The paper account uses the quote observed during that candle, so the fill and the target can differ.') : null,
     reasons.length ? h('p',{class:'small'},'Excluded: ' + reasons.join('. ') + '.') : null);
 }
 
@@ -101,7 +105,8 @@ export function shortlistPanel(results) {
       !qualified.length && excluded.length ? ticketCard(excluded[0]) : null,
       excluded.length > (qualified.length ? 0 : 1) ? h('details',{class:'signal-glossary'}, h('summary',null, 'More watchlist setups below threshold'),
         h('div',{class:'grid g2'},excluded.slice(qualified.length ? 0 : 1).map(ticketCard))) : null,
-      h('p',{class:'small muted'},'Example sizing uses Settings and estimated round-trip costs. Recalculate at the fill. A gap through the stop can increase the loss. Keep funds needed for medical expenses separate.'));
+      h('p',{class:'small muted'},'Sizing assumes capital of ' + fmt.inr(results.settings.capital,0) + ' and a ' +
+        fmt.pctPlain(results.settings.riskPerTradePct) + ' risk budget per position. Net amounts include estimated round-trip costs. Recalculate at the fill. A gap through the stop can increase the loss. Keep funds needed for medical expenses separate.'));
     delete el.dataset.signalBoundary;
     const now = Date.now(), next = [Date.parse(target + 'T09:15:00+05:30')];
     if (results.tradePlan?.state === 'LIVE') {

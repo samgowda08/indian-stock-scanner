@@ -43,15 +43,16 @@ function scenario({ pdh = 131 } = {}) {
   return { bars, dailyCtx };
 }
 
-const PRIOR_GOOD = { n: 100, pf: 1.5, tstat: 1.6, avgR: 0.3, winRate: 42, expectancy: 0.27 };
-const PRIOR_BAD = { n: 100, pf: 0.8, tstat: -2, avgR: -0.2, winRate: 35, expectancy: -0.1 };
+const PRIOR_GOOD = { n: 100, pf: 1.5, tstat: 1.6, avgR: 0.3, winRate: 42, expectancy: 0.27, evidence: { label: 'Passed evidence checks' } };
+const PRIOR_BAD = { n: 100, pf: 0.8, tstat: -2, avgR: -0.2, winRate: 35, expectancy: -0.1, evidence: { label: 'Negative net record' } };
 const plan = { status: { isTradingDay: true, date: TODAY }, today: { date: TODAY, state: 'LIVE' }, tomorrow: { date: '2026-12-04' } };
 
-function run(forming, { priors, pdh, at = M(9, 41) } = {}) {
+function run(forming, { priors, nextPriors, dayPlan = plan, stockStats = PRIOR_GOOD, pdh, at = M(9, 41) } = {}) {
   const { bars, dailyCtx } = scenario({ pdh });
   const nowMs = istToUnix(TODAY, at) * 1000;
   const prep = prepareIntraday(bars, dailyCtx);
   const ia = analyzeIntraday(prep, { costPct: 0.15, liveDate: TODAY });
+  for (const result of Object.values(ia.results)) result.stats = stockStats;
   const rec = {
     symbol: 'TEST', name: 'Test Ltd', industry: 'Test', fno: true, dailyCtx,
     an: { rating: { score: 50, label: 'Buy' }, ind: { atr: 2, atrPct: 1.5, ema20: 129, ema50: 125 }, levels: { pdh: 131, pdl: 129, cprRank: 0.5, pivots: { P: 130, R1: 131, S1: 129, TC: 130.1, BC: 129.9 } }, patterns: [], last: { c: 130 }, liquidity: { avgValCr: 100 } },
@@ -61,7 +62,8 @@ function run(forming, { priors, pdh, at = M(9, 41) } = {}) {
   Object.assign(priorsFull, priors || {});
   const fBar = forming ? { t: istToUnix(TODAY, M(9, 40)), ...forming } : null;
   const per = [{ rec, prep, ia, ltp: fBar ? fBar.c : 130.9, ltpT: fBar?.t, rvol: 2, forming: fBar }];
-  return { tp: buildTradePlan({ per, cands: [rec], plan, nowMs, settings: { intradayCostPct: 0.15 }, priorsFull, niftyIntra: null, regime: { label: 'Bullish', score: 40 } }), ia };
+  return { tp: buildTradePlan({ per, cands: [rec], plan: dayPlan, nowMs, settings: { intradayCostPct: 0.15 }, priorsFull,
+    focus: ia.focus, nextPriors: { ...priorsFull, ...nextPriors }, niftyIntra: null, regime: { label: 'Bullish', score: 40 } }), ia };
 }
 
 test('the scenario really produces an ORB long signal on the 09:35 candle', () => {
@@ -107,8 +109,19 @@ test('a strategy with a losing record is never suggested', () => {
   const { tp } = run({ o: 131.0, h: 131.1, l: 130.9, c: 131.05 }, { priors: { ORB_L: PRIOR_BAD } });
   assert.equal(tp.enter.length, 0);
   assert.equal(tp.enterResearch.length, 1);
-  assert.equal(strategyStatus(PRIOR_BAD), 'Losing');
-  assert.equal(strategyStatus(PRIOR_GOOD), 'Promising');
+  assert.equal(strategyStatus(PRIOR_BAD), 'Negative net record');
+  assert.equal(strategyStatus(PRIOR_GOOD), 'Passed evidence checks');
+});
+
+test('a passing rule with insufficient stock history stays research-only', () => {
+  const { tp } = run({ o: 131, h: 131.1, l: 130.9, c: 131.05 }, { stockStats: { ...PRIOR_GOOD, n: 4 } });
+  assert.equal(tp.enter.length, 0);
+  assert.equal(tp.enterResearch[0].suggested, false);
+});
+
+test('a missing or expired entry candle never creates an actionable entry', () => {
+  assert.equal(run(null).tp.done[0].status, 'AWAITING PRICE');
+  assert.equal(run(null, { at: M(9, 45) }).tp.done[0].status, 'EXPIRED');
 });
 
 test('session states follow the NSE clock', () => {
@@ -143,4 +156,13 @@ test('pre-market plan only offers triggers of rules that are allowed', () => {
   assert.equal(bad.allow.pd, false);
   assert.equal(bad.trigger, null); // never "buy above yesterday's high" when that rule is losing
   assert.equal(bad.allow.orb, true);
+});
+
+test('the next-session plan incorporates the latest close without relabeling the completed session', () => {
+  const dayPlan = { ...plan, today: { ...plan.today, state: 'CLOSED' } };
+  const { tp } = run(null, { at: M(16, 0), dayPlan, nextPriors: { PDH_L: PRIOR_BAD } });
+  assert.equal(tp.target, plan.tomorrow.date);
+  assert.equal(tp.status.PDH_L, 'Passed evidence checks');
+  assert.equal(tp.nextLong[0].allow.pd, false);
+  assert.equal(tp.nextLong[0].allow.orb, true);
 });

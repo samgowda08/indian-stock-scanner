@@ -104,7 +104,8 @@ export function gradeBadge(g, score) { return h('span', { class: `grade ${g}`, t
 export function sideBadge(side) { return side === 1 ? badge('BUY', 'buy') : badge('SELL', 'sell'); }
 export function statusBadge(status) {
   const map = { Working: ['✔ Working', 'buy'], Mixed: ['≈ Mixed', 'warn'], Struggling: ['✖ Struggling', 'sell'], Promising: ['✔ Promising', 'buy'], Unproven: ['? Unproven', 'warn'], Losing: ['✖ Losing', 'sell'], 'No recent trades': ['— No recent trades', ''], 'No data': ['— No data', ''] };
-  const [t, c] = map[status] || [status, ''];
+  const colors = { 'Passed evidence checks': 'buy', 'Negative net record': 'sell', 'Awaiting forward support': 'warn', Inconclusive: 'warn', 'Limited history': 'ghost' };
+  const [t, c] = map[status] || [status, colors[status] || ''];
   return badge(t, c, 'Universe-wide track record of this strategy');
 }
 

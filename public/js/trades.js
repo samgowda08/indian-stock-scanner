@@ -2,6 +2,7 @@
 // what stop and quantity — following the backtested rules exactly, and only from strategies
 // whose track record is not losing.
 import { h, fmt, delta, dateLabel, istTime, outlookBadge, badge, gradeBadge, statusBadge, dataTable, symCell, sizePosition } from './util.js';
+import { timeMachineBlock, riskBlock, newsBlock, dealsCard } from './trade-checks.js';
 
 const STATE_TEXT = {
   PRE: 'Market opens at 09:15. Below is the plan: which stocks to BUY or SHORT SELL if they trigger. No entries before 09:30 — the first 15 minutes form the opening range.',
@@ -51,7 +52,7 @@ function liveCard(i, settings, kind) {
     h('span', { class: 'spacer' }),
     badge(i.product, 'ghost'), gradeBadge(i.grade, i.score), h('span', { class: 'num small muted' }, ` ${i.score}`));
   if (kind === 'enter') {
-    return h('article', { class: `idea ${i.side === 1 ? 'buy' : 'short'} enter` }, head,
+    return h('article', { class: `idea ${i.side === 1 ? 'buy' : 'short'} enter${i.risk?.verdict === 'BLOCK' ? ' blocked' : ''}` }, head,
       h('div', { class: 'idea-what' }, h('strong', null, `${i.action} now`), ` — ${i.setup} signal on the ${i.sigTime} candle. Tested entry: the ${i.entryTime} candle's open ${fmt.inr(i.entry)}; now ${fmt.inr(i.ltp)}.`),
       levels([
         ['Entry', fmt.inr(i.entry), `${i.entryTime} open`],
@@ -61,7 +62,10 @@ function liveCard(i, settings, kind) {
         ['Exit', 'by 15:15', 'if the stop is not hit'],
         qtyLine(i.entry, i.stop, settings),
       ]),
+      riskBlock(i),
+      timeMachineBlock(i.timeMachine),
       evidence(i.evidence, [], i.setup),
+      newsBlock(i),
       i.alsoSignals?.length ? h('div', { class: 'small muted' }, `Also signalled by: ${i.alsoSignals.join(', ')} (same trade — take one position only).`) : null,
       h('div', { class: 'small muted' }, `Valid until ${i.validUntil}. Place the stop-loss order right after entering.${i.side === -1 ? ' Intraday short (MIS): check your broker allows MIS shorting on this stock.' : ''}`));
   }
@@ -73,7 +77,8 @@ function liveCard(i, settings, kind) {
       ['P&L', delta(i.pnlPct), fmt.r(i.r)],
       ['Stop-loss', fmt.inr(i.stop), `risk ${fmt.pctPlain((risk / i.entry) * 100, 2)}`, 'bad'],
       ['Exit', 'by 15:15', 'unless stopped'],
-    ]));
+    ]),
+    newsBlock(i));
 }
 
 /** Conditional idea (watch-list or next-session plan). */
@@ -104,7 +109,7 @@ function planCard(i, settings, state) {
       : [['Trigger', 'opening range', 'known at 09:30'], ['Stop', 'range midpoint', 'set at the signal', 'bad'], ['Last close', fmt.inr(i.close)], ['Pivot · R1 · S1', `${fmt.num(i.pivots.P)} · ${fmt.num(i.pivots.R1)} · ${fmt.num(i.pivots.S1)}`]])
     : [['Nearest trigger', fmt.inr(entry), i.distancePct != null ? `${fmt.pct(i.distancePct)} from ${fmt.inr(i.ltp)}` : null], ['Stop ≈', stop ? fmt.inr(stop) : 'at signal', null, 'bad'], ['VWAP', fmt.inr(i.vwap)], i.orh ? ['Opening range', `${fmt.num(i.orl)} – ${fmt.num(i.orh)}`] : null, stop ? qtyLine(entry, stop, settings) : null];
   const extra = isPlan ? [i.narrowCpr ? badge('Narrow CPR', 'info', 'Central pivot range is narrow: trend days are more likely') : null, i.compress ? badge('NR7 / inside bar', 'info', 'Compressed range: expansion likely') : null] : [];
-  return h('article', { class: `idea ${i.side === 1 ? 'buy' : 'short'} plan` }, head, what, levels(lv), evidence(i.evidence, extra, i.setup));
+  return h('article', { class: `idea ${i.side === 1 ? 'buy' : 'short'} plan` }, head, what, levels(lv), evidence(i.evidence, extra, i.setup), newsBlock(i));
 }
 
 function ideaColumn(title, hint, items, render, empty) {
@@ -175,11 +180,13 @@ export function pageTrades(R, state, { pageHead, card, goStock, enableAlertsButt
         { key: 'stop', label: 'Stop', num: true, render: (d) => fmt.inr(d.stop) },
         { key: 'exit', label: 'Exit', num: true, render: (d) => (d.exit != null ? h('span', null, fmt.inr(d.exit), h('div', { class: 'small muted' }, d.exitTime)) : '—') },
         { key: 'pnlPct', label: 'P&L', num: true, render: (d) => h('span', null, delta(d.pnlPct), d.r != null ? h('div', { class: 'small muted' }, fmt.r(d.r)) : null) },
-        { key: 'suggested', label: '', sortable: false, render: (d) => (d.suggested ? '' : badge('research only', 'ghost', 'From a strategy with a losing record — not suggested')) },
+        { key: 'suggested', label: 'Selection', sortable: false, render: (d) => d.suggested ? badge('Eligible', 'info') : badge('Research only', 'ghost', 'Insufficient strategy or stock-level evidence') },
       ], rows: tp.done, sortKey: 'sigTime', sortDir: 'asc', onRow: (d) => goStock(d.symbol),
     })));
   }
   const swing = (R.swing?.buys || []).filter((b) => !b.alreadyRunning).slice(0, 5);
+  const dc = dealsCard(tp, card, goStock);
+  if (dc) sections.push(dc);
   const swingFor = nextPlan ? R.plan.tomorrow.date : R.plan.today.date;
   sections.push(card(`Swing (delivery) BUY · for ${dateLabel(swingFor)}`, R.market.regime.buySetupsActive ? (nextPlan ? 'held days–weeks · see Swing trades' : 'entries at today\'s open / above the trigger — never chase above the max entry') : 'paused: weak market breadth',
     swing.length ? dataTable({
@@ -193,11 +200,11 @@ export function pageTrades(R, state, { pageHead, card, goStock, enableAlertsButt
       ], rows: swing, onRow: (r) => goStock(r.symbol),
     }) : h('div', { class: 'empty-state' }, R.market.regime.buySetupsActive ? 'No swing setup passed every filter for the next session.' : 'Swing buys are paused while fewer than half the stocks are above their 50-day EMA.')));
   sections.push(card('Rules this plan follows', null, h('ul', { class: 'plain small' },
-    h('li', null, 'Intraday ideas come only from rules whose record across all stocks is not losing. Shorts are intraday (MIS) only — cash-market shorts must be squared off the same day.'),
+    h('li', null, 'A rule needs at least 30 trades over 20 active sessions, positive recent and earlier returns, and profitable subsequent outcomes after earlier passes of the history check. The stock also needs five or more trades with the rule and a positive net record.'),
     h('li', null, 'Only "stocks in play" (first-15-minute volume ≥ 1.5× their 10-day average) are traded, and only in the direction of their daily trend (20-day vs 50-day EMA).'),
     h('li', null, 'Enter at the open of the 5-minute candle after the signal. If that open is beyond the chase limit, the trade is skipped — exactly as in the backtest.'),
     h('li', null, 'Put the stop-loss order in immediately. Every open intraday trade is closed at 15:15. No new entries after 15:00.'),
     h('li', null, 'Quantity risks about your chosen % of capital if the stop is hit (Settings). Consider stopping for the day after two losing trades.'),
-    h('li', null, 'Evidence is modest: the intraday rules have ~60 sessions of history (promising, not proven). The Accuracy page keeps a live record from 3 Dec 2026 onward — judge the app by that before risking real money.'))));
+    h('li', null, h('a', { href: '#/accuracy' }, 'Review simulated returns by label and the paper results of signals recorded during their entry window.')))));
   return h('div', null, head, sim, tiles, h('div', { class: 'grid section' }, sections));
 }

@@ -1,6 +1,7 @@
 // Yahoo Finance chart API client (free, no key). NSE symbols use the ".NS" suffix.
 // Handles retries, 429 back-off, Yahoo's null bars, and the null close on the latest daily bar.
-import { istDate, isNum, sleep } from './util.js';
+import { istDate, istParts, isNum, sleep } from './util.js';
+import { OPEN_MIN, CLOSE_MIN } from './calendar.js';
 
 const HOSTS = ['https://query1.finance.yahoo.com', 'https://query2.finance.yahoo.com'];
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36';
@@ -82,17 +83,19 @@ export async function fetchChart(symbol, { range = '1y', interval = '1d' } = {})
   return { symbol, error: lastErr };
 }
 
-function normalize(symbol, r, interval) {
+export function normalize(symbol, r, interval, nowMs = Date.now()) {
   const meta = r.meta || {};
   const ts = r.timestamp || [];
   const q = r.indicators?.quote?.[0] || {};
   const daily = /^(1d|5d|1wk|1mo|3mo)$/.test(interval);
+  const now = istParts(nowMs);
   const rows = [];
   for (let i = 0; i < ts.length; i++) {
     let o = q.open?.[i], h = q.high?.[i], l = q.low?.[i], c = q.close?.[i], v = q.volume?.[i];
-    if (daily && i === ts.length - 1 && isNum(meta.regularMarketPrice) && isNum(meta.regularMarketTime)
-      && istDate(meta.regularMarketTime) === istDate(ts[i])) {
-      // Latest daily bar: Yahoo often leaves close null; the live / closing price is in meta.
+    if (interval === '1d' && i === ts.length - 1 && isNum(meta.regularMarketPrice) && isNum(meta.regularMarketTime)
+      && now.minutes >= OPEN_MIN && now.minutes < CLOSE_MIN && meta.regularMarketTime * 1000 <= nowMs
+      && istDate(ts[i]) === now.date && istDate(meta.regularMarketTime) === now.date) {
+      // The last trade can differ from the exchange close. It only marks today's forming candle.
       c = meta.regularMarketPrice;
       if (isNum(meta.regularMarketDayHigh)) h = isNum(h) ? Math.max(h, meta.regularMarketDayHigh) : meta.regularMarketDayHigh;
       if (isNum(meta.regularMarketDayLow)) l = isNum(l) ? Math.min(l, meta.regularMarketDayLow) : meta.regularMarketDayLow;

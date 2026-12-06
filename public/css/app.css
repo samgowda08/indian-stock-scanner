@@ -260,3 +260,17 @@ svg.viz .axis { stroke: var(--axis); stroke-width: 1; }
 
 .footer { padding: 18px 20px 30px; font-size: 12px; color: var(--ink-2); border-top: 1px solid var(--border); }
 .footer p { max-width: 1100px; }
+.paper-form { display: grid; gap: 12px; }
+.paper-form label:not(.check) { display: grid; gap: 4px; }
+.paper-form input:not([type=checkbox]) { width: 100%; box-sizing: border-box; }
+
+/* ---------- trade checks (Time Machine, risk gate, news) ---------- */
+.check-box { margin: 6px 0 8px; padding: 9px 11px; border-radius: 8px; background: var(--surface-2); border-left: 3px solid var(--axis); font-size: 13px; }
+.check-box.good { border-left-color: var(--up); }
+.check-box.bad { border-left-color: var(--down); background: var(--down-wash); }
+.tm-odds { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 6px 0 4px; font-variant-numeric: tabular-nums; }
+.tm-odds b { font-weight: 700; }
+.ticket { margin: 8px 0 6px; padding: 8px 10px; background: var(--surface); border: 1px solid var(--border-strong); border-radius: 6px; font: 12.5px/1.5 ui-monospace, Consolas, monospace; white-space: pre-wrap; overflow-x: auto; }
+.check-news { margin-top: 6px; }
+.check-news .note { margin-bottom: 6px; }
+.idea.blocked { opacity: .78; border-left-color: var(--muted); }

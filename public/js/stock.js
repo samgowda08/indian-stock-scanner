@@ -14,6 +14,31 @@ export function destroyCharts() {
 const card = (title, hint, ...body) => h('section', { class: 'card' }, h('div', { class: 'card-head' }, h('h2', null, title), hint ? h('span', { class: 'hint' }, hint) : null), ...body);
 const lvl = (t, v, sub) => h('div', { class: 'level' }, h('div', { class: 't' }, t), h('div', { class: 'v' }, v), sub ? h('div', { class: 't' }, sub) : null);
 
+function filingsPanel(symbol, signal) {
+  const content = h('div', { 'aria-live':'polite' }, 'Checking exchange disclosures…');
+  const section = card('Company filings and event risk', 'NSE equity filings', content);
+  const query = '?symbol=' + encodeURIComponent(symbol) + '&tabIndex=equity';
+  function group(title, source, kind, empty) {
+    return h('div', null, h('h3', null, title),
+      source.available && source.rows.length ? h('ul', null, source.rows.map(r => h('li', null,
+        h('strong', null, dateLabel(r.date) + ' · ' + (r.subject || 'Company disclosure')), h('p', null, r.text),
+        r.url ? h('a', {href:r.url, target:'_blank', rel:'noopener noreferrer'}, 'Original filing') : null))) :
+        h('p', null, source.available ? empty : 'Exchange feed unavailable. Coverage is unknown.'),
+      h('a', {href:'https://www.nseindia.com/companies-listing/corporate-filings-' + kind + query,
+        target:'_blank', rel:'noopener noreferrer'}, 'Check the NSE register'));
+  }
+  fetch('/api/stock/filings?symbol=' + encodeURIComponent(symbol), {signal}).then(async res => {
+    if (!res.ok) throw new Error();
+    const data = await res.json();
+    if (signal.aborted) return;
+    content.replaceChildren(h('p',{class:'small muted'}, 'Checked ' + istTime(data.checkedAt) +
+      '. Scheduled results and other decisions can move the price through a stop. Event dates and filing text come from NSE.'),
+      group('Upcoming board meetings', data.meetings, 'board-meetings', 'The returned feed lists no upcoming meeting.'),
+      group('Latest company announcements', data.announcements, 'announcements', 'The returned feed contains no announcements.'));
+  }).catch(() => { if (!signal.aborted) content.textContent = 'Disclosures could not be loaded.'; });
+  return section;
+}
+
 export async function renderStock(app, symbol, R, state) {
   destroyCharts();
   detailController = new AbortController();
@@ -33,6 +58,25 @@ export async function renderStock(app, symbol, R, state) {
   const row = d.row || {};
   const an = d.analysis;
   const settings = state.settings;
+  const research = row.research;
+  const chartReview = research ? card('Chart and risk review', 'Last completed daily candle · ' + dateLabel(research.asOf, true),
+    h('div', { class: 'levels-grid' },
+      lvl('20-session structure', research.structure, 'Close against the preceding 20-session range'),
+      lvl('Volume vs previous 20 sessions', research.volume == null ? '—' : fmt.num(research.volume) + '×'),
+      lvl('Weekly close', fmt.inr(research.weekly.close), dateLabel(research.weekly.date)),
+      lvl('50-week / 200-week average', fmt.inr(research.weekly.sma50) + ' / ' + fmt.inr(research.weekly.sma200)),
+      lvl('Next range high / low', fmt.inr(research.upper) + ' / ' + fmt.inr(research.lower), 'Chart reference levels')),
+    h('h3', null, 'Relative strength'),
+    dataTable({ sortable: false, rows: research.relative.map((r, i) => ({ ...r, sessions: [20, 60, 250][i] })), columns: [
+      { key: 'sessions', label: 'Sessions', num: true }, { key: 'stock', label: 'Stock return', num: true, render: r => delta(r.stock) },
+      { key: 'nifty', label: 'vs NIFTY 50', num: true, render: r => delta(r.nifty, { suffix: ' pp' }) },
+      { key: 'sector', label: research.sector ? 'vs ' + research.sector : 'Sector proxy unavailable', num: true, render: r => delta(r.sector, { suffix: ' pp' }) },
+    ] }),
+    h('p', { class: 'small muted' }, 'Differences are in percentage points using the same start and end dates. Missing prices or an unmatched sector appear as a dash.'),
+    h('h3', null, 'Downside checks'),
+    research.risks.length ? h('ul', null, research.risks.map(risk => h('li', null, risk))) : h('p', null, 'No measured chart or turnover warning triggered.'),
+    h('p', { class: 'small muted' }, 'These checks use cached market prices and volume. Promoter pledges, auditor reports, debt and regulatory filings require separate verification.'))
+    : card('Chart and risk review', null, h('p', { class: 'muted' }, 'A full scan is needed to calculate the weekly and benchmark comparisons.'));
   const ltp = d.live?.price ?? an.last.c;
   const chg = d.live ? (d.live.price / an.last.c - 1) * 100 : an.last.chgPct;
   if (!view.strat || !d.strategies.some((s) => s.key === view.strat)) {
@@ -62,7 +106,7 @@ export async function renderStock(app, symbol, R, state) {
   const plans = [];
   for (const s of d.swingSignals) {
     plans.push(h('section', { class: 'card plan-card buy' },
-      h('div', { class: 'card-head' }, h('h2', null, 'Swing BUY setup · next session'), h('span', null, gradeBadge(s.grade, s.score), ' ', statusBadge(s.strategyStatus))),
+      h('div', { class: 'card-head' }, h('h2', null, 'Swing strategy setup · next session'), h('span', null, gradeBadge(s.grade, s.score), ' ', statusBadge(s.strategyStatus))),
       h('p', null, h('strong', null, s.strategy), ` — ${s.entryType === 'stop' ? `buy only if price trades above ${fmt.inr(s.entry)}` : `buy at the next open (skip if it opens above ${fmt.inr(s.maxEntry)})`}.`),
       h('div', { class: 'levels-grid' },
         lvl('Entry', fmt.inr(s.entry)), lvl('Initial stop', fmt.inr(s.stop), `risk ${fmt.pctPlain(s.riskPct, 1)}`),
@@ -122,7 +166,7 @@ export async function renderStock(app, symbol, R, state) {
       const markers = [];
       for (const s of iv.signals) {
         const t = (hm) => Date.parse(`${iv.focus}T${hm}:00Z`) / 1000;
-        if (s.entryTime) markers.push({ time: t(s.entryTime), position: s.side === 1 ? 'belowBar' : 'aboveBar', shape: s.side === 1 ? 'arrowUp' : 'arrowDown', color: s.side === 1 ? c.up : c.down, text: s.side === 1 ? 'Buy' : 'Short' });
+        if (s.entryTime) markers.push({ time: t(s.entryTime), position: s.side === 1 ? 'belowBar' : 'aboveBar', shape: s.side === 1 ? 'arrowUp' : 'arrowDown', color: s.eligible ? (s.side === 1 ? c.up : c.down) : c.muted, text: s.eligible ? (s.side === 1 ? 'Buy' : 'Short') : 'Research' });
         if (s.exitTime) markers.push({ time: t(s.exitTime), position: s.side === 1 ? 'aboveBar' : 'belowBar', shape: 'circle', color: c.muted, text: 'Exit' });
       }
       markers.sort((a, b) => a.time - b.time);
@@ -229,6 +273,8 @@ export async function renderStock(app, symbol, R, state) {
   app.replaceChildren(h('div', null,
     head,
     stockAssessments(R, row, d.series),
+    h('div', { class: 'section' }, chartReview),
+    R.simulatedAt ? null : h('div', {class:'section'}, filingsPanel(symbol, signal)),
     h('div', { class: 'grid g2 section' }, ...plans),
     h('div', { class: 'section' }, card('Chart', 'scroll to zoom · drag to pan · click a backtest row to show its trades', tbWrap, chartBox)),
     h('div', { class: 'grid g-side section' }, narrativeCard, modelCard),

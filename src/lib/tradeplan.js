@@ -11,7 +11,8 @@
 // close) or if the risk falls outside the tested range; stop first; exit 15:15.
 import { istParts, istHHMM, clamp, round } from './util.js';
 import { INTRADAY_STRATEGIES, INTRADAY_BY_KEY, MIN_RVOL_OR, NO_ENTRY_FROM, EOD_EXIT } from './strategies/intraday.js';
-import { shrunkR } from './backtest.js';
+import { shrunkR, tradeStats } from './backtest.js';
+import { PASSED, stockEligible } from './intraday-evidence.js';
 
 const r2 = (x) => round(x, 2);
 const M = (hh, mm) => hh * 60 + mm;
@@ -20,10 +21,7 @@ const grade = (s) => (s >= 75 ? 'A' : s >= 62 ? 'B' : s >= 50 ? 'C' : 'D');
 
 /** Universe-wide track record → label. Losing strategies never produce trade ideas. */
 export function strategyStatus(st) {
-  if (!st || !st.n) return 'No data';
-  if (st.pf >= 1.2 && (st.tstat ?? st.t ?? 0) >= 1) return 'Promising';
-  if (st.pf >= 1.0) return 'Unproven';
-  return 'Losing';
+  return st?.evidence?.label || 'Limited history';
 }
 
 export function tradeState(plan, nowMs) {
@@ -99,12 +97,12 @@ function baseIdea(p, s, side) {
 /**
  * Build the plan. per: [{ rec, prep, ia, ltp, ltpT, rvol, forming }], cands: intraday universe recs.
  */
-export function buildTradePlan({ per, cands, plan, nowMs, settings, priorsFull, niftyIntra, regime }) {
+export function buildTradePlan({ per, cands, plan, nowMs, settings, priorsFull, nextPriors, focus, niftyIntra, regime }) {
   const { state, target } = tradeState(plan, nowMs);
   const now = istParts(nowMs);
   const today = plan.status.date;
   const status = Object.fromEntries(INTRADAY_STRATEGIES.map((s) => [s.key, strategyStatus(priorsFull[s.key])]));
-  const usable = (key) => status[key] !== 'Losing' && status[key] !== 'No data';
+  const qualifies = (key, p) => status[key] === PASSED && stockEligible(p?.ia.results[key]?.stats);
   const cost = (settings.intradayCostPct ?? 0.15) / 100;
   const niftyChg = niftyIntra && niftyIntra.date === today ? niftyIntra.chgPct : null;
   const enter = [], enterResearch = [], active = [], done = [], watchLong = [], watchShort = [];
@@ -115,6 +113,7 @@ export function buildTradePlan({ per, cands, plan, nowMs, settings, priorsFull, 
   const liveish = state === 'OPENING' || state === 'LIVE' || state === 'CLOSING' || state === 'POST';
   if (liveish) {
     for (const p of per) {
+      const usable = key => qualifies(key, p);
       if (p.ia.focus !== today) continue;
       scanned++;
       const { rec, prep } = p;
@@ -176,6 +175,8 @@ export function buildTradePlan({ per, cands, plan, nowMs, settings, priorsFull, 
           let st = 'ENTER NOW', note = null;
           const nextMin = istParts(nextT * 1000).minutes;
           if (nextMin >= NO_ENTRY_FROM) { st = 'TOO LATE'; note = 'Signal came after the 15:00 cut-off.'; }
+          else if (nowMs >= (nextT + 300) * 1000) { st = 'EXPIRED'; note = 'The feed is behind the entry window.'; }
+          else if (!f) { st = 'AWAITING PRICE'; note = 'Waiting for a price from the entry candle.'; }
           else if (f && s.side * (f.o - chase) > 0) { st = 'SKIPPED'; note = 'The next candle opened beyond the chase limit — the tested rule skips it.'; }
           else if (!(risk > 0) || risk < (sig.minRiskAtr ?? 0.1) * sig.atr || (sig.maxRiskAtr && risk > sig.maxRiskAtr * sig.atr)) { st = 'SKIPPED'; note = 'Risk to the stop is outside the tested range at this price.'; }
           else if (f && (s.side === 1 ? f.l <= sig.stop : f.h >= sig.stop)) { st = 'STOP HIT'; note = 'Price already touched the stop in the entry candle.'; }
@@ -255,23 +256,29 @@ export function buildTradePlan({ per, cands, plan, nowMs, settings, priorsFull, 
   const planReady = state === 'PRE' || state === 'OPENING' || state === 'NO_SESSION' || (state === 'POST' && plan.today.state === 'CLOSED');
   if (planReady) {
     const perBySym = new Map(per.map((p) => [p.rec.symbol, p]));
+    const planningPriors = focus && focus < target && nextPriors ? nextPriors : priorsFull;
     for (const rec of cands) {
       const an = rec.an;
       const side = an.ind.ema20 > an.ind.ema50 ? 1 : an.ind.ema20 < an.ind.ema50 ? -1 : 0;
       if (!side) continue;
       const p = perBySym.get(rec.symbol);
+      if (!p || (focus && p.ia.focus !== focus)) continue;
+      const stockStats = Object.fromEntries(Object.entries(p.ia.results).map(([key, run]) => [
+        key, p.ia.focus < target && run.todayTrades.length ? tradeStats([...run.trades, ...run.todayTrades]) : run.stats,
+      ]));
+      const usable = key => strategyStatus(planningPriors[key]) === PASSED && stockEligible(stockStats[key]);
       const keys = INTRADAY_STRATEGIES.filter((s) => s.side === side && usable(s.key)).map((s) => s.key);
       if (!keys.length) continue;
       // best rule for this stock by shrunk edge
       let bestKey = keys[0], bestEdge = -Infinity;
       for (const k of keys) {
-        const e = shrunkR(p?.ia.results[k].stats || { n: 0 }, priorsFull[k].avgR ?? 0, 15);
+        const e = shrunkR(stockStats[k], planningPriors[k].avgR ?? 0, 15);
         if (e > bestEdge) { bestEdge = e; bestKey = k; }
       }
       const outlookRank = (state === 'POST' || state === 'NO_SESSION' ? rec.pred?.nextSession?.rank : rec.pred?.today?.rank ?? rec.pred?.nextSession?.rank) ?? 0.5;
       const narrow = an.levels.cprRank <= 0.25;
       const compress = (an.patterns || []).some((q) => q.name === 'NR7' || q.name === 'Inside Bar');
-      const sc = ideaScore({ prior: priorsFull[bestKey], stock: p?.ia.results[bestKey].stats || { n: 0 }, side, outlookRank, ratingScore: an.rating.score, rvolOR: null, niftyChgPct: null, setupBonus: (narrow ? 0.5 : 0) + (compress ? 0.5 : 0) - (!narrow && !compress ? 0.2 : 0) });
+      const sc = ideaScore({ prior: planningPriors[bestKey], stock: stockStats[bestKey], side, outlookRank, ratingScore: an.rating.score, rvolOR: null, niftyChgPct: null, setupBonus: (narrow ? 0.5 : 0) + (compress ? 0.5 : 0) - (!narrow && !compress ? 0.2 : 0) });
       const A = an.ind.atr;
       // only offer triggers of rules that are allowed for this side (losing rules never trade)
       const fam = (f) => INTRADAY_STRATEGIES.find((x) => x.family === f && x.side === side).key;
@@ -285,7 +292,7 @@ export function buildTradePlan({ per, cands, plan, nowMs, settings, priorsFull, 
         pdh: r2(an.levels.pdh), pdl: r2(an.levels.pdl), pivots: { P: r2(an.levels.pivots.P), R1: r2(an.levels.pivots.R1), S1: r2(an.levels.pivots.S1), TC: r2(an.levels.pivots.TC), BC: r2(an.levels.pivots.BC) },
         trigger: lvl ? r2(lvl) : null, estStop: lvl ? r2(lvl - side * estRisk) : null, t1: lvl ? r2(lvl + side * estRisk) : null, t2: lvl ? r2(lvl + side * 2 * estRisk) : null,
         inPlayVolume: avgOr ? Math.round(avgOr * MIN_RVOL_OR) : null, atrPct: r2(an.ind.atrPct), narrowCpr: narrow, compress,
-        evidence: { strategyStatus: status[bestKey], strategy: compact(priorsFull[bestKey]), stock: compact(p?.ia.results[bestKey].stats), outlookRank: r2(outlookRank), rating: an.rating.label },
+        evidence: { strategyStatus: strategyStatus(planningPriors[bestKey]), strategy: compact(planningPriors[bestKey]), stock: compact(stockStats[bestKey]), outlookRank: r2(outlookRank), rating: an.rating.label },
         ...sc,
       };
       (side === 1 ? nextLong : nextShort).push(idea);

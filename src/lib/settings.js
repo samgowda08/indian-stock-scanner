@@ -10,6 +10,7 @@ const LIMITS = {
   capital: [1000, 1e10], riskPerTradePct: [0.1, 5], swingCostPct: [0, 2], intradayCostPct: [0, 1],
   minPrice: [0, 100000], swingMinValueCr: [0, 1000], intradayMinValueCr: [0, 5000],
   intradayCount: [10, 400], historyYears: [3, 10], autoRefreshMin: [0, 60], concurrency: [1, 10], intradayLeverage: [1, 5],
+  maxDailyLossInr: [0, 1e9], maxTradesPerDay: [1, 50],
 };
 
 function readDefaults() {
@@ -30,6 +31,12 @@ function sanitize(s, defaults) {
     const v = Number(s[k]);
     if (Number.isFinite(v)) out[k] = Math.min(hi, Math.max(lo, v));
   }
+  if (typeof s.allowShort === 'boolean') out.allowShort = s.allowShort;
+  else if (s.allowShort === 'true' || s.allowShort === 'false') out.allowShort = s.allowShort === 'true';
+  if (typeof s.blockedSymbols === 'string') {
+    out.blockedSymbols = [...new Set(s.blockedSymbols.toUpperCase().split(/[\s,]+/).filter((x) => /^[A-Z0-9&-]{1,20}$/.test(x)))].join(', ');
+  }
+  out.maxTradesPerDay = Math.round(out.maxTradesPerDay);
   out.intradayCount = Math.round(out.intradayCount);
   out.concurrency = Math.round(out.concurrency);
   out.historyYears = Math.round(out.historyYears);

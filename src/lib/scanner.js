@@ -1,10 +1,10 @@
 // Scan pipeline: data refresh -> per-stock analysis -> strategy backtests -> ML predictions ->
 // intraday signals -> ranked lists. Writes DATA_DIR/results/latest.json for the web app.
 import path from 'node:path';
-import { DATA_DIR, mapPool, istDate, istHHMM, isNum, round, clamp, readJson, writeJson, log, prettyDate } from './util.js';
+import { DATA_DIR, mapPool, istDate, istHHMM, istParts, isNum, round, clamp, readJson, writeJson, log, prettyDate } from './util.js';
 import { CandleStore, updateDaily, updateIntraday } from './store.js';
 import { loadUniverse, loadFnoSet } from './universe.js';
-import { TradingCalendar, loadHolidayConfig, sessionPlan } from './calendar.js';
+import { TradingCalendar, loadHolidayConfig, sessionPlan, SETTLE_MIN } from './calendar.js';
 import { toArrays, analyzeDaily, technicalRating } from './analysis.js';
 import { computeDailyIndicators } from './indicators.js';
 import { SWING_STRATEGIES, SWING_BY_KEY } from './strategies/swing.js';
@@ -15,14 +15,18 @@ import { marketContext, stockFeatures, stockLabels, trainHorizon, predictRow, re
 import { ema } from './indicators.js';
 import { yahooStats } from './yahoo.js';
 import { recordPredictions, scorecard } from './scorecard.js';
-import { buildTradePlan } from './tradeplan.js';
+import { buildTradePlan, strategyStatus } from './tradeplan.js';
+import { enrichTradePlan } from './trade-checks.js';
+import { auditSignals, PASSED, stockEligible, EVIDENCE_VERSION } from './intraday-evidence.js';
 import { saveSession, journalSummary } from './journal.js';
 import { comparableSessions } from '../../public/js/session-outcomes.js';
+import { researchMarket, chartResearch } from './chart-research.js';
+import { trialKey } from './paper-account.js';
 
 export const RESULTS_FILE = path.join(DATA_DIR, 'results', 'latest.json');
 export const MODEL_FILE = path.join(DATA_DIR, 'results', 'model.json');
 const INTRA_CTX_FILE = path.join(DATA_DIR, 'results', 'intraday-context.json');
-const MODEL_VERSION = 2;
+const MODEL_VERSION = 3;
 
 export const INDICES = [
   { sym: '^NSEI', name: 'NIFTY 50', kind: 'broad' },
@@ -49,13 +53,21 @@ const r3 = (x) => round(x, 3);
 const withDates = (candles) => candles.map((b) => ({ ...b, d: istDate(b.t) }));
 const yieldLoop = () => new Promise((r) => setImmediate(r));
 
+export function replayDaily(result, nowMs) {
+  if (!result?.candles) return result;
+  const {date, minutes} = istParts(nowMs);
+  return { ...result, candles: result.candles.filter(b => {
+    const day = istDate(b.t);
+    return day < date || (day === date && minutes >= SETTLE_MIN);
+  }) };
+}
+
 function compactStats(s) {
   if (!s || !s.n) return { n: 0 };
   return { n: s.n, win: r1(s.winRate), pf: r2(s.pf), exp: r2(s.expectancy), avgR: r2(s.avgR), dd: r1(s.maxDD), t: r2(s.tstat), bars: r1(s.avgBars), tot: r1(s.totalRet) };
 }
 const grade = (score) => (score >= 75 ? 'A' : score >= 62 ? 'B' : score >= 50 ? 'C' : 'D');
 /** Universe-wide intraday track record → plain label (60 sessions of data, so be modest). */
-const intradayStatus = (st) => (!st?.n ? 'No data' : st.pf >= 1.2 && st.t >= 1 ? 'Promising' : st.pf >= 1.0 ? 'Unproven' : 'Losing');
 
 /** Split a daily series into completed bars and today's in-progress bar (if any). */
 function splitLive(bars, plan) {
@@ -113,7 +125,7 @@ function breadthByDate(dres, plan, stocks, members) {
   return out;
 }
 
-function processStock(meta, res, plan, mkt, settings, fno, breadth) {
+function processStock(meta, res, plan, mkt, settings, fno, breadth, benchmarks) {
   const base = { symbol: meta.symbol, name: meta.name, industry: meta.industry, fno: fno.has(meta.symbol) };
   if (!res || !res.candles?.length) return { ...base, error: res?.error || 'NO_DATA' };
   const { complete, live } = splitLive(withDates(res.candles), plan);
@@ -142,6 +154,7 @@ function processStock(meta, res, plan, mkt, settings, fno, breadth) {
   const lastD = A.d[A.d.length - 1];
   return {
     ...base, an, live, dates: A.d, closes: A.c, F, r20, labels, dailyCtx, outcomes,
+    research: chartResearch(A, meta.industry, benchmarks, an, settings),
     stale: lastD < plan.lastComplete, lastDate: lastD, fetchError: res.error || null,
     shortHistory: A.c.length < 252,
   };
@@ -176,8 +189,7 @@ function fillRsRank(recs, dateIndex) {
 async function getModels(recs, masterDates, plan, uniKey, progress, simulate = false) {
   const cached = await readJson(MODEL_FILE);
   const compatible = cached && cached.version === MODEL_VERSION && cached.universe === uniKey && cached.D === D;
-  if (compatible && (cached.basis === plan.lastComplete || simulate)) {
-    // a replay reuses the current model rather than retraining (and never overwrites it)
+  if (compatible && cached.basis === plan.lastComplete) {
     return { ...cached, fromCache: true };
   }
   const dateIndex = new Map(masterDates.map((d, k) => [d, k]));
@@ -335,7 +347,7 @@ export async function intradayStage({ cands, plan, settings, store, nowMs, offli
   let niftyIntra = null;
   if (niftyRes?.candles?.length) {
     const nb = niftyRes.candles.filter((b) => b.t + 300 <= nowSec);
-    const lastD = istDate(nb[nb.length - 1].t);
+    const lastD = nb.length ? istDate(nb.at(-1).t) : null;
     const today = nb.filter((b) => istDate(b.t) === lastD);
     const prevDayBars = nb.filter((b) => istDate(b.t) < lastD);
     const prevClose = prevDayBars.length ? prevDayBars[prevDayBars.length - 1].c : null;
@@ -358,15 +370,26 @@ export async function intradayStage({ cands, plan, settings, store, nowMs, offli
     const prep = prepareIntraday(completed, rec.dailyCtx);
     const ia = analyzeIntraday(prep, { costPct: settings.intradayCostPct, liveDate });
     const lastBar = forming || completed[completed.length - 1];
-    per.push({ rec, prep, ia, ltp: lastBar.c, ltpT: lastBar.t, rvol: computeRvol(prep, ia.focus), forming });
+    per.push({ rec, prep, ia, ltp: lastBar.c, ltpT: lastBar.t, rvol: computeRvol(prep, ia.focus), forming,
+      fresh: !!forming && !offline && !simulate && !r.error && !r.stale });
     if (k % 10 === 0) await yieldLoop();
   }
   const focusCounts = new Map();
   for (const p of per) focusCounts.set(p.ia.focus, (focusCounts.get(p.ia.focus) || 0) + 1);
   const focus = [...focusCounts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || null;
 
+  const tradesByKey = Object.fromEntries(INTRADAY_STRATEGIES.map(s => [s.key, per.flatMap(p => {
+    const run = p.ia.results[s.key];
+    return [...run.trades, ...run.todayTrades].map(t => ({ ...t, symbol: p.rec.symbol }));
+  })]));
+  const audit = auditSignals(tradesByKey, per.flatMap(p => p.prep.sessions.map(session => session.date)), focus);
   const priors = {};
-  for (const s of INTRADAY_STRATEGIES) priors[s.key] = tradeStats(per.flatMap((p) => p.ia.results[s.key].trades));
+  for (const s of INTRADAY_STRATEGIES) priors[s.key] = {
+    ...tradeStats(tradesByKey[s.key].filter(t => istDate(t.exitT) < focus)), evidence: audit.current[s.key],
+  };
+  const nextPriors = Object.fromEntries(INTRADAY_STRATEGIES.map(s => [s.key, {
+    ...tradeStats(tradesByKey[s.key].filter(t => istDate(t.exitT) <= focus)), evidence: audit.next[s.key],
+  }]));
 
   const rows = [];
   const niftyDir = niftyIntra && niftyIntra.date === focus ? clamp(niftyIntra.chgPct / 0.8, -1, 1) : 0;
@@ -405,8 +428,9 @@ export async function intradayStage({ cands, plan, settings, store, nowMs, offli
           sigTime: istHHMM(it.sigT), entryTime: it.entryT ? istHHMM(it.entryT) : null, exitTime: it.exitT ? istHHMM(it.exitT) : null,
           entry: r2(it.entry), stop: r2(it.stop), t1: r2(it.entry + s.side * risk), t2: r2(it.entry + s.side * 2 * risk), exit: r2(it.exit), riskPct: r2((risk / it.entry) * 100),
           pnlPct: r2(it.pnlPct), r: r2(it.r), ltp: r2(p.ltp), ltpTime: istHHMM(p.ltpT), rvol: r2(p.rvol),
-          stats: compactStats(R.stats), edgeR: r2(edgeR), validated: (R.stats.n || 0) >= 5 && R.stats.pf >= 1.15 && edgeR > 0 && (priors[s.key].avgR ?? 0) > 0,
-          stratStatus: intradayStatus(compactStats(priors[s.key])), stratPf: r2(priors[s.key].pf),
+          stats: compactStats(R.stats), edgeR: r2(edgeR), validated: stockEligible(R.stats),
+          stratStatus: strategyStatus(priors[s.key]), stratPf: r2(priors[s.key].pf),
+          eligible: strategyStatus(priors[s.key]) === PASSED && stockEligible(R.stats),
           score: Math.round(score), grade: grade(score), comps: Object.fromEntries(Object.entries(comps).map(([k, v]) => [k, r2(v)])),
           rating: rec.an.rating.label, pToday: rec.pred?.today?.p ?? null, pTodayR: r2(tRank),
         });
@@ -455,15 +479,25 @@ export async function intradayStage({ cands, plan, settings, store, nowMs, offli
   }
   watch.sort((a, b) => b.score - a.score);
 
-  const tradePlan = buildTradePlan({ per, cands, plan, nowMs, settings, priorsFull: priors, niftyIntra, regime });
-  if (!simulate && focus) {
-    // forward-test journal of what the app suggested on this session
+  const tradePlan = buildTradePlan({ per, cands, plan, nowMs, settings, priorsFull: priors, nextPriors, focus, niftyIntra, regime });
+  // Time Machine odds, risk gate, news and big deals (day-trader-skill pack, adapted for NSE)
+  await enrichTradePlan(tradePlan, per, { settings, nowMs, offline, simulate });
+  if (!simulate && !offline && focus) {
     const closedSt = new Set(['STOP HIT', 'DAY-END EXIT']);
+    const recordedAt = Date.now();
     await saveSession(focus, {
-      final: focus < plan.status.date || ['POST', 'NO_SESSION'].includes(tradePlan.state),
+      final: focus < plan.status.date || ['POST', 'NO_SESSION'].includes(tradePlan.state), version: EVIDENCE_VERSION,
+      observed: focus !== plan.status.date || tradePlan.state !== 'LIVE' ? [] :
+        [...tradePlan.enter, ...tradePlan.enterResearch].filter(t => {
+          const start = Date.parse(focus + 'T' + t.entryTime + ':00+05:30');
+          return recordedAt >= start && recordedAt < start + 300000;
+        }).map(t => ({ symbol: t.symbol, key: t.key, sigTime: t.sigTime, entryTime: t.entryTime, suggested: t.suggested,
+          label: t.evidence.strategyStatus, version: EVIDENCE_VERSION, observedAt: new Date(recordedAt).toISOString(),
+          referencePrice: t.ltp, side: t.side, stop: t.stop, costPct: settings.intradayCostPct,
+          legacyLabel: audit.current[t.key]?.legacy, paperTrial: trialKey(settings, EVIDENCE_VERSION) })),
       trades: rows.map((x) => ({
         symbol: x.symbol, key: x.key, strategy: x.strategy, side: x.side, status: x.status, closed: closedSt.has(x.status),
-        suggested: x.stratStatus !== 'Losing', sigTime: x.sigTime, entryTime: x.entryTime, exitTime: x.exitTime,
+        suggested: x.eligible, label: x.stratStatus, sigTime: x.sigTime, entryTime: x.entryTime, exitTime: x.exitTime,
         entry: x.entry, stop: x.stop, exit: x.exit, pnlPct: x.pnlPct, r: x.r, score: x.score,
       })),
     });
@@ -471,8 +505,8 @@ export async function intradayStage({ cands, plan, settings, store, nowMs, offli
 
   return {
     focus, focusIsToday: focus === plan.status.date, live: !!liveDate, universeSize: cands.length, analyzed: per.length,
-    nifty: niftyIntra, tradePlan,
-    ltps: Object.fromEntries(per.map((p) => [p.rec.symbol, { ltp: r2(p.ltp), t: p.ltpT }])),
+    nifty: niftyIntra, tradePlan, audit,
+    ltps: Object.fromEntries(per.map((p) => [p.rec.symbol, { ltp: r2(p.ltp), t: p.ltpT, fresh: p.fresh }])),
     priors: Object.fromEntries(Object.entries(priors).map(([k, v]) => [k, compactStats(v)])),
     signals: rows, watch,
     // per-symbol strategy stats (for the stock page)
@@ -489,7 +523,7 @@ export async function runScan({ settings, mode = 'full', onProgress = () => {}, 
   const store = new CandleStore();
   const progress = (frac, msg) => onProgress({ frac: Math.min(1, Math.max(0, frac)), msg });
   if (simulate) offline = true; // a replay must only use data that is already cached
-  if (mode === 'intraday') {
+  if (mode === 'intraday' && !simulate) {
     const fast = await intradayRefresh({ settings, nowMs, progress, simulate, offline, t0 });
     if (fast) return fast;
     log('Intraday refresh needs a full scan first (new session or settings changed).');
@@ -502,7 +536,11 @@ export async function runScan({ settings, mode = 'full', onProgress = () => {}, 
   const fno = await loadFnoSet();
 
   progress(0.03, 'Updating NIFTY, sector indices and India VIX');
-  const idxRes = await mapPool(INDICES, 4, (ix) => updateDaily(store, ix.sym, { years: settings.historyYears, offline: dailyOffline }));
+  const dailyData = async symbol => {
+    const result = await updateDaily(store, symbol, { years: settings.historyYears, offline: dailyOffline });
+    return simulate ? replayDaily(result, nowMs) : result;
+  };
+  const idxRes = await mapPool(INDICES, 4, ix => dailyData(ix.sym));
   const niftyRes = idxRes[0];
   if (!niftyRes?.candles?.length) throw new Error(`Could not load NIFTY 50 data (${niftyRes?.error || 'no data'}). Check your internet connection.`);
   const niftyBars = withDates(niftyRes.candles);
@@ -515,11 +553,12 @@ export async function runScan({ settings, mode = 'full', onProgress = () => {}, 
   if (niftySum.error) throw new Error('NIFTY 50 history too short');
   const vixSum = indices[2];
   const masterDates = niftySum._A.d;
+  const benchmarks = researchMarket(indices, cal.nextTradingDay(masterDates.at(-1)));
   const vixBars = vixSum._A ? vixSum._A.d.map((d, k) => ({ d, c: vixSum._A.c[k] })) : [];
   const mkt = marketContext(niftySum._x, masterDates, vixBars);
 
   progress(0.05, `Updating daily candles for ${uni.stocks.length} stocks`);
-  const dres = await mapPool(uni.stocks, settings.concurrency, (s) => updateDaily(store, s.symbol, { years: settings.historyYears, offline: dailyOffline }),
+  const dres = await mapPool(uni.stocks, settings.concurrency, s => dailyData(s.symbol),
     (d, n) => progress(0.05 + 0.4 * (d / n), `Daily candles ${d}/${n}`));
 
   progress(0.46, 'Analysing charts and backtesting swing strategies');
@@ -533,7 +572,7 @@ export async function runScan({ settings, mode = 'full', onProgress = () => {}, 
   const breadthMap = breadthByDate(dres, plan, uni.stocks, members);
   const recs = [], failed = [];
   for (let k = 0; k < uni.stocks.length; k++) {
-    const rec = processStock(uni.stocks[k], dres[k], plan, mkt, settings, fno, breadthMap);
+    const rec = processStock(uni.stocks[k], dres[k], plan, mkt, settings, fno, breadthMap, benchmarks);
     if (rec.error) failed.push({ symbol: rec.symbol, error: rec.error });
     else recs.push(rec);
     if (k % 25 === 0) { progress(0.46 + 0.14 * (k / uni.stocks.length), `Analysing ${k}/${uni.stocks.length}`); await yieldLoop(); }
@@ -682,7 +721,7 @@ export async function runScan({ settings, mode = 'full', onProgress = () => {}, 
       a50: an.last.c > an.ind.ema50, a200: isNum(an.ind.ema200) ? an.last.c > an.ind.ema200 : null,
       h52: isNum(an.ind.hi52) ? r1((an.last.c / an.ind.hi52 - 1) * 100) : null,
       rs: r2(r.rsRank),
-      outcomes: r.outcomes, pT: r.pred.today?.p ?? null, pTr: r2(r.pred.today?.rank), aT: r.pred.today?.actualPct ?? null,
+      outcomes: r.outcomes, research: r.research, pT: r.pred.today?.p ?? null, pTr: r2(r.pred.today?.rank), aT: r.pred.today?.actualPct ?? null,
       loT: r.pred.today?.lo ?? null, hiT: r.pred.today?.hi ?? null,
       pN: r.pred.tomorrow?.p ?? null, pNr: r2(r.pred.tomorrow?.rank), lo: r.pred.tomorrow?.lo ?? null, hi: r.pred.tomorrow?.hi ?? null,
       p5: r.pred.p5?.p ?? null, p5r: r2(r.pred.p5?.rank), drv: r.pred.tomorrow?.drivers?.slice(0, 3) ?? [],
@@ -701,12 +740,22 @@ export async function runScan({ settings, mode = 'full', onProgress = () => {}, 
     const items = recs.filter((r) => r.pred[key]?.p != null && !r.stale).map((r) => ({ s: r.symbol, p: r.pred[key].p }));
     if (items.length >= 10) await recordPredictions({ target: tgt, ref: refDate, basis, horizon, items });
   };
-  if (!dailyOffline && !simulate) {
+  if (!dailyOffline && !simulate && !plan.dataLag) {
     if (plan.today.basis && plan.today.state !== 'CLOSED') await freeze(plan.today.date, plan.today.basis, plan.today.basis, 'h1', 'today');
     if (plan.tomorrow.horizon === 'h1') await freeze(plan.tomorrow.date, plan.tomorrow.basis, plan.tomorrow.basis, 'h1', 'tomorrow');
   }
   const closeIdx = new Map(recs.map((r) => [r.symbol, r]));
-  const card = await scorecard((sym, date) => { const r = closeIdx.get(sym); if (!r) return undefined; const i = rowFor(r, date); return i >= 0 ? r.closes[i] : undefined; }, plan.lastComplete);
+  const otherCloses = new Map();
+  const card = simulate ? [] : await scorecard(async (sym, date) => {
+    const r = closeIdx.get(sym);
+    if (r) return r.closes[rowFor(r, date)];
+    // A frozen ranking may cover a different universe than today's scan.
+    if (!otherCloses.has(sym)) {
+      const cached = await store.load('d', sym);
+      otherCloses.set(sym, new Map((cached?.candles || []).map(b => [istDate(b.t), b.c])));
+    }
+    return otherCloses.get(sym).get(date);
+  }, plan.lastComplete);
 
   const results = {
     version: 1, generatedAt: new Date(nowMs).toISOString(), durationSec: r1((Date.now() - t0) / 1000), mode,
@@ -733,14 +782,14 @@ export async function runScan({ settings, mode = 'full', onProgress = () => {}, 
         key: s.key, name: s.name, family: s.family, side: s.side, rule: s.rule, recommended: !!s.recommended, why: s.why || null,
         stats: compactStats(swingAgg[s.key].stats), recent: compactStats(swingAgg[s.key].recent), status: swingAgg[s.key].status, byYear: swingAgg[s.key].byYear,
       })),
-      intraday: INTRADAY_STRATEGIES.map((s) => ({ key: s.key, name: s.name, family: s.family, side: s.side, rule: s.rule, stats: intraday.priors[s.key], status: intradayStatus(intraday.priors[s.key]) })),
+      intraday: INTRADAY_STRATEGIES.map((s) => ({ key: s.key, name: s.name, family: s.family, side: s.side, rule: s.rule, stats: intraday.priors[s.key], status: intraday.audit.current[s.key]?.label || 'Limited history' })),
     },
     swing: { buys, running, exits },
     intraday,
     stocks,
     scorecard: card,
     tradePlan: intraday.tradePlan,
-    journal: await journalSummary(30),
+    journal: simulate ? {days:[], totals:null, trials:[]} : await journalSummary(30),
     simulatedAt: simulate ? new Date(nowMs).toISOString() : null,
     fetch: { ...yahooStats },
   };
@@ -784,6 +833,7 @@ async function intradayRefresh({ settings, nowMs, progress, simulate, offline, t
     generatedAt: new Date(nowMs).toISOString(), durationSec: r1((Date.now() - t0) / 1000), mode: 'intraday',
     plan: { ...prev.plan, status: { ...plan.status }, today: plan.today, tomorrow: plan.tomorrow, partialToday: plan.partialToday },
     intraday, tradePlan: intraday.tradePlan, stocks,
+    strategies: { ...prev.strategies, intraday: prev.strategies.intraday.map(s => ({ ...s, stats: intraday.priors[s.key], status: intraday.audit.current[s.key]?.label || 'Limited history' })) },
     journal: simulate ? prev.journal : await journalSummary(30),
     simulatedAt: simulate ? new Date(nowMs).toISOString() : null,
     fetch: { ...yahooStats },

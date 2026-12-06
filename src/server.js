@@ -25,9 +25,14 @@ if (process.argv.includes('--log')) {
 }
 import { loadSettings, saveSettings } from './lib/settings.js';
 import { RESULTS_FILE } from './lib/scanner.js';
-import { CandleStore } from './lib/store.js';
+import { CandleStore, updateIntraday } from './lib/store.js';
+import { randomUUID } from 'node:crypto';
+import { loadBook, saveBook, balances, paperPerformance, settleOrder, openSignals, dispatchAlerts } from './lib/auto-paper.js';
+import { loadAlertConfig, storeAlertConfig, configure, visibleConfig, sendAlert, channels } from './lib/alert-delivery.js';
 import { TradingCalendar, loadHolidayConfig } from './lib/calendar.js';
 import { stockDetail } from './lib/detail.js';
+import { stockFilings } from './lib/filings.js';
+import { verifySnapshot } from './lib/exchange-closes.js';
 import { UNIVERSES } from './lib/universe.js';
 import { hasPassword, setPassword, isRemote, isLoggedIn, tryLogin, logout, LOGIN_PAGE } from './lib/auth.js';
 
@@ -40,15 +45,58 @@ const VENDOR = {
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json' };
 const store = new CandleStore();
 
+let paperQueue = Promise.resolve(), pendingAlerts = true, heartbeatRunning = false, paperError = null, configCache;
+function paperJob(fn) {
+  const task = paperQueue.then(fn);
+  paperQueue = task.catch(() => {});
+  return task;
+}
+async function deliveryConfig() {
+  return configCache ??= await loadAlertConfig();
+}
+async function processPaper(scan) {
+  await paperJob(async () => {
+    const book = await loadBook();
+    const pending = book.orders.filter(o => o.exitAt == null);
+    if (scan || pendingAlerts) {
+      for (const order of pending) {
+        let tape = await store.load('m5', order.symbol);
+        if (scan && !scan.intraday.ltps[order.symbol]) {
+          const updated = await updateIntraday(store, order.symbol);
+          if (updated?.candles?.length) tape = updated;
+        }
+        settleOrder(order, tape?.candles || [], Date.now());
+      }
+      const config = await deliveryConfig();
+      if (scan) {
+        openSignals(book, scan, Date.now(), config);
+        book.checkedAt = Date.now();
+      }
+      if (scan || pending.length) await saveBook(book);
+      await dispatchAlerts(book, config, saveBook);
+      pendingAlerts = book.orders.some(o => channels.some(ch => ['queued','sending'].includes(o.alerts[ch].state)));
+    }
+  });
+  paperError = null;
+}
+function runPaper(scan) {
+  if (!scan && heartbeatRunning) return;
+  if (!scan) heartbeatRunning = true;
+  processPaper(scan).catch(() => { paperError = 'Paper processing failed. Check that the local data folder and alert settings are accessible.'; })
+    .finally(() => { if (!scan) heartbeatRunning = false; });
+}
+
 // ---------------------------------------------------------------- results cache
 let results = null, resultsGz = null, resultsEtag = null, resultsMtime = 0;
 async function loadResults() {
   try {
     const st = await fsp.stat(RESULTS_FILE);
     const txt = await fsp.readFile(RESULTS_FILE, 'utf8');
-    results = JSON.parse(txt);
-    resultsGz = zlib.gzipSync(txt);
-    resultsEtag = `"${results.generatedAt}"`;
+    const next = JSON.parse(txt);
+    await verifySnapshot(next);
+    resultsGz = zlib.gzipSync(JSON.stringify(next));
+    results = next;
+    resultsEtag = `"${results.generatedAt}-${results.closeVerification?.matched ?? 'replay'}"`;
     resultsMtime = st.mtimeMs;
   } catch { results = null; resultsGz = null; resultsEtag = null; }
 }
@@ -71,23 +119,27 @@ function startScan(mode = 'full', reason = 'manual') {
   Object.assign(job, { running: true, mode, reason, startedAt: Date.now(), frac: 0, msg: 'Starting…', error: null });
   log(`Scan started (${mode}, ${reason})`);
   const w = new Worker(new URL('./worker.js', import.meta.url), { workerData: { settings, mode }, resourceLimits: { maxOldGenerationSizeMb: 4096 } });
+  let reported = false;
   w.on('message', async (m) => {
     if (m.type === 'progress') { job.frac = m.frac; job.msg = m.msg; }
     else if (m.type === 'done') {
+      reported = true;
       await loadResults();
       const now = Date.now();
       if (mode === 'full') job.lastFull = now;
       job.lastIntraday = now;
       Object.assign(job, { running: false, finishedAt: now, frac: 1, msg: `Updated in ${m.durationSec}s` });
       const tp = results?.tradePlan;
+      if (results?.generatedAt === m.generatedAt && !results.simulatedAt) runPaper(results);
       log(`Scan finished (${mode}) in ${m.durationSec}s · ${results?.universe?.analyzed ?? '?'} stocks · plan ${tp?.state || '—'}: ${tp ? `${tp.enter.length} enter, ${tp.active.length} in trade, ${tp.nextLong.length} buy / ${tp.nextShort.length} short candidates` : 'n/a'}`);
     } else if (m.type === 'error') {
+      reported = true;
       Object.assign(job, { running: false, finishedAt: Date.now(), error: m.error, msg: 'Scan failed' });
       log('Scan failed:', m.stack || m.error);
     }
   });
   w.on('error', (e) => { Object.assign(job, { running: false, error: e.message, msg: 'Scan failed' }); log('Worker error:', e.stack || e.message); });
-  w.on('exit', (code) => { if (job.running) Object.assign(job, { running: false, error: job.error || `Scan stopped unexpectedly (exit ${code})`, msg: 'Scan failed' }); });
+  w.on('exit', (code) => { if (!reported && job.running) Object.assign(job, { running: false, error: job.error || `Scan stopped unexpectedly (exit ${code})`, msg: 'Scan failed' }); });
   return true;
 }
 
@@ -185,6 +237,48 @@ async function handle(req, res) {
     return send(res, 200, LOGIN_PAGE('', !hasPassword()), { 'Content-Type': 'text/html; charset=utf-8' });
   }
   if (p === '/login') { res.writeHead(303, { Location: '/' }); return res.end(); }
+  if (p === '/api/paper' && req.method === 'GET') {
+    const book = await loadBook();
+    return sendJson(req, res, { enabled: book.enabled, initial: book.initial, ...balances(book), checkedAt: book.checkedAt,
+      performance: paperPerformance(book), orders: book.orders.slice(-150).reverse(), remote, error: paperError, autoRefreshMin: loadSettings().autoRefreshMin });
+  }
+  if (['/api/paper/config','/api/paper/automation','/api/paper/test'].includes(p)) {
+    if (remote) return sendJson(req, res, { error: 'Configure paper trading and delivery on the scanner PC.' }, 403);
+    if (p === '/api/paper/config' && req.method === 'GET') return sendJson(req, res, visibleConfig(await deliveryConfig()));
+    if (req.method !== 'POST' || req.headers['x-scanner-action'] !== 'paper' ||
+        (req.headers.origin && req.headers.origin !== 'http://' + req.headers.host)) return sendJson(req, res, { error: 'Local app request required.' }, 403);
+    try {
+      const body = await readBody(req, 10000);
+      const result = await paperJob(async () => {
+        if (p === '/api/paper/config') {
+          const cfg = configure(await deliveryConfig(), body);
+          await storeAlertConfig(cfg);
+          configCache = cfg;
+          return visibleConfig(cfg);
+        }
+        if (p === '/api/paper/test') {
+          if (!channels.includes(body.channel)) throw new Error('Choose email or SMS.');
+          const current = await deliveryConfig();
+          const draft = Object.fromEntries(Object.entries(body.draft || {}).filter(([key]) => key.startsWith(body.channel)));
+          const cfg = configure(current, draft);
+          if (!cfg[body.channel + 'Enabled']) throw new Error('Enable this channel before sending a test.');
+          await sendAlert(body.channel, cfg, 'NSE paper trading test | Alert delivery check. No trade signal.', randomUUID());
+          if (Object.keys(draft).length) {
+            try { await storeAlertConfig(cfg); }
+            catch { throw new Error('The provider accepted the test, but saving the settings failed. Use Save to retry storage.'); }
+            configCache = cfg;
+          }
+          return { accepted: true, config: visibleConfig(cfg) };
+        }
+        if (typeof body.enabled !== 'boolean') throw new Error('Choose on or paused.');
+        const book = await loadBook();
+        book.enabled = body.enabled;
+        await saveBook(book);
+        return { enabled: book.enabled };
+      });
+      return sendJson(req, res, result);
+    } catch (err) { return sendJson(req, res, { error: err.message }, 400); }
+  }
   if (p === '/api/remote') {
     if (req.method === 'POST') {
       // only from this PC: a remote visitor can never change the password
@@ -216,6 +310,11 @@ async function handle(req, res) {
     const mode = body.mode === 'intraday' ? 'intraday' : 'full';
     const started = startScan(mode, 'manual');
     return sendJson(req, res, { started, job: { ...job } }, started ? 202 : 409);
+  }
+  if (p === '/api/stock/filings' && req.method === 'GET') {
+    const symbol = url.searchParams.get('symbol') || '';
+    if (!SYMBOL_RE.test(symbol) || !results?.stocks.some(s => s.s === symbol)) return sendJson(req, res, { error:'Unknown stock' }, 404);
+    return sendJson(req, res, await stockFilings(symbol));
   }
   if (p === '/api/stock') {
     const sym = (url.searchParams.get('symbol') || '').toUpperCase();
@@ -264,6 +363,8 @@ server.listen(PORT, HOST, () => {
   if (!results) startScan('full', 'first run');
   else if (ageMin > 120) startScan('full', 'results older than 2 hours');
   setInterval(schedulerTick, 15e3);
+  runPaper(null);
+  setInterval(() => { if (pendingAlerts) runPaper(null); }, 15000);
 });
 server.on('error', (e) => {
   if (e.code === 'EADDRINUSE') log(`Port ${PORT} is already in use. Is the scanner already running? Open http://localhost:${PORT}`);
