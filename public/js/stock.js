@@ -3,6 +3,7 @@ import { h, fmt, delta, dateLabel, istTime, outlookBadge, badge, gradeBadge, sid
 import { priceChart, equityChart, colors } from './charts.js';
 import { stockAssessments } from './signal-view.js';
 import { timeMachinePanel } from './timemachine-panel.js';
+import { deepPanel } from './deep-panel.js';
 
 let charts = [];
 const view = { tf: 'daily', ema: true, st: true, bb: false, strat: null };
@@ -275,6 +276,7 @@ export async function renderStock(app, symbol, R, state) {
     head,
     stockAssessments(R, row, d.series),
     h('div', { class: 'section' }, chartReview),
+    R.simulatedAt ? null : h('div', { class: 'section' }, deepPanel(symbol, card)),
     R.simulatedAt ? null : h('div', { class: 'section' }, timeMachinePanel(symbol, R, row, card)),
     R.simulatedAt ? null : h('div', {class:'section'}, filingsPanel(symbol, signal)),
     h('div', { class: 'grid g2 section' }, ...plans),
@@ -283,7 +285,7 @@ export async function renderStock(app, symbol, R, state) {
     h('div', { class: 'grid g2 section' }, levelsCard, ratingCard),
     h('div', { class: 'section' }, card('Backtests on this stock', `after ${R.settings.swingCostPct}% costs per round trip · 5 years`, btTable,
       h('h4', { style: { margin: '12px 0 4px' } }, 'Cumulative return of the selected strategy (sum of trade %)'), eqBox, h('div', { class: 'section' }, tradesBox))),
-    h('div', { class: 'section' }, card('Intraday track record (last ~60 sessions)', null, intraStats)),
+    h('div', { class: 'section' }, card('Intraday track record (all saved sessions, up to ~2 years)', null, intraStats)),
   ));
   drawChart();
   drawBacktest();

@@ -284,3 +284,16 @@ svg.viz .axis { stroke: var(--axis); stroke-width: 1; }
 .tm-checks li { padding: 3px 0; }
 .tm-checks li.lv-stop { color: var(--down); }
 .tm-checks li.lv-ok { color: var(--muted); }
+.swing-checks summary { cursor: pointer; list-style: none; }
+.swing-checks[open] { min-width: 320px; white-space: normal; }
+.lv-stop { color: var(--down); }
+
+/* Watchlist, not proven */
+.watch-plan { margin: 6px 0 8px 18px; padding: 0; }
+.watch-plan li { margin: 2px 0; }
+.watchlist-card .note { margin-bottom: 10px; }
+
+/* Deep analysis */
+.deep-alerts { margin: 8px 0; font-size: 13px; }
+.deep-alerts li.lv-ok { color: var(--ink); }
+#deep-analysis .up { color: var(--up); } #deep-analysis .down { color: var(--down); }

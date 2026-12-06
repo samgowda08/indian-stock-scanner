@@ -6,6 +6,7 @@ import {
 import { sparkline, thresholdLine, divergingBars, calibrationPlot, yearBars } from './charts.js';
 import { renderStock, destroyCharts } from './stock.js';
 import { pageTrades } from './trades.js';
+import { swingChecksCell, swingResearchCard } from './trade-checks.js';
 import { selectionPage } from './selection.js';
 import { paperPage } from './paper.js';
 import { profitabilityCard, observedCard, accountsCard } from './signal-profitability.js';
@@ -104,9 +105,18 @@ function checkNewSignals() {
   const live = tp && tp.state === 'LIVE' && !state.results.simulatedAt;
   document.title = live && tp.enter.length ? `(${tp.enter.length}) Enter now · India Stock Scanner` : 'India Stock Scanner — Intraday & Swing';
   if (!tp) return;
+  const deepAlerts = state.results.simulatedAt ? [] : (state.results.deep?.alerts || []);
+  const freshDeep = deepAlerts.filter((a) => !seen.has(a.id));
+  for (const a of deepAlerts) seen.add(a.id);
   const fresh = (live ? tp.enter : []).filter((i) => !seen.has(ideaId(i)));
   for (const i of tp.enter) seen.add(ideaId(i));
   if (!alertsPrimed) { alertsPrimed = true; return; } // signals already on screen at load are not "new"
+  for (const a of freshDeep) {
+    toast(h('div', null, h('strong', null, `${a.level === 'good' ? '▲' : '⛔'} ${a.symbol}`), h('div', { class: 'small' }, a.text)), () => { location.hash = `#/stock/${encodeURIComponent(a.symbol)}`; });
+    if ('Notification' in window && Notification.permission === 'granted') {
+      try { new Notification(`${a.level === 'good' ? 'BUY alert' : 'Risk alert'}: ${a.symbol}`, { body: a.text, tag: a.id }); } catch { /* ignore */ }
+    }
+  }
   for (const i of fresh) {
     toast(h('div', null, h('strong', null, `${i.action} ${i.symbol}`), h('div', { class: 'small' }, `${i.setup} · entry ≈ ${fmt.inr(i.entry)} · stop ${fmt.inr(i.stop)} · valid until ${i.validUntil}`)), () => { location.hash = '#/trades'; });
     if ('Notification' in window && Notification.permission === 'granted') {
@@ -459,7 +469,8 @@ function pageSwing(R) {
     { key: 'stats', label: 'This stock (5y)', sort: (r) => r.edgeR, render: (r) => statsTxt(r.stats) },
     { key: 'p5r', label: '5-day outlook', render: (r) => outlookBadge(r.p5r, r.p5) },
     { key: 'valCr', label: 'Avg value/day', num: true, render: (r) => fmt.cr(r.valCr) },
-    { key: 'qty', label: 'Qty', num: true, sortable: false, render: (r) => qtyCell(r.entry, r.stop, state.settings, 1) },
+    { key: 'checks', label: 'Checks', sortable: false, render: (r) => swingChecksCell(r) },
+    { key: 'qty', label: 'Qty', num: true, sortable: false, render: (r) => (r.protect ? h('div', null, h('strong', null, fmt.int(r.protect.qty)), h('div', { class: 'small muted' }, `${r.protect.riskPct}% risk · max loss ₹${fmt.int(r.protect.maxLoss)}`)) : qtyCell(r.entry, r.stop, state.settings, 1)) },
   ];
   const howTo = h('details', { class: 'small', style: { marginTop: '10px' } }, h('summary', null, 'How to trade these setups'),
     h('ul', { class: 'plain' },
@@ -497,11 +508,12 @@ function pageSwing(R) {
   return h('div', null,
     pageHead('Swing trades', `Positional trades held days to weeks (delivery). ${dataLine(R)}`),
     regimeNote(R),
-    h('div', { class: 'section' }, card(`BUY setups for the next session (${buys.length})`, 'backtested strategies only',
+    h('div', { class: 'section' }, card(`BUY setups for the next session (${buys.length})`, 'rules still working · no results during the hold · capital-protection size',
       h('div', { class: 'toolbar' }, h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: state.ui.swingValidatedOnly, onchange: (e) => { state.ui.swingValidatedOnly = e.target.checked; rerender(); } }), 'Only setups that were profitable on this particular stock'),
-        h('span', { class: 'small muted' }, rec.map((s) => `${s.name}: PF ${fmt.num(s.stats.pf)} (5y) / ${fmt.num(s.recent.pf)} (12m)`).join(' · '))),
-      dataTable({ columns: buyCols, rows: buys, sortKey: 'score', onRow: (r) => goStock(r.symbol), empty: R.market.regime.buySetupsActive ? 'No stock passed every filter for the next session. That is normal — quality setups are rare.' : 'Buy setups are paused while market breadth is below 50%.' }),
+        h('span', { class: 'small muted' }, rec.map((s) => `${s.name}: PF ${fmt.num(s.stats.pf)} (5y) / ${fmt.num(s.recent.pf)} (12m)${s.evidence ? (s.evidence.pass ? ' ✔ gives picks' : ` ✗ research only (${s.evidence.reasons.join('; ')})`) : ''}`).join(' · '))),
+      dataTable({ columns: buyCols, rows: buys, sortKey: 'score', onRow: (r) => goStock(r.symbol), empty: R.market.regime.buySetupsActive ? (swing.research?.length ? `No pick passed every check for the next session. ${swing.research.length} setup${swing.research.length > 1 ? 's' : ''} fired but failed a hard check: see "Research only" below. No trade is better than a bad trade.` : 'No stock passed every filter for the next session. That is normal — quality setups are rare.') : 'Buy setups are paused while market breadth is below 50%.' }),
       howTo)),
+    swingResearchCard(swing.research, card, goStock),
     h('div', { class: 'grid g2 section' },
       card(`Running trades (${swing.running.length})`, 'positions the tested rules would currently hold', running),
       card(`EXIT / AVOID alerts (${swing.exits.length})`, 'trend breaks and bearish signals', h('p', { class: 'small muted' }, "If you hold one of these, consider exiting or tightening the stop. Short-selling these signals lost money in testing, and cash-market shorts can't be carried overnight in India."), exits)),

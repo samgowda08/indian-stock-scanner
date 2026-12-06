@@ -67,8 +67,10 @@ export async function updateDaily(store, symbol, { years = 5, offline = false } 
   return { symbol, candles: r.candles, meta: r.meta, source: 'full' };
 }
 
-/** Update 5-minute candles (Yahoo keeps ~60 days). Keeps the last `keepSessions` sessions. */
-export async function updateIntraday(store, symbol, { keepSessions = 60, offline = false } = {}) {
+/** Update 5-minute candles. Yahoo serves only ~60 days, so the cache is the archive: it grows each
+ * day up to `keepSessions` sessions (~2 years), giving the intraday evidence and Time Machine more history. */
+export const KEEP_M5_SESSIONS = 500;
+export async function updateIntraday(store, symbol, { keepSessions = KEEP_M5_SESSIONS, offline = false } = {}) {
   const cached = await store.load('m5', symbol);
   if (offline) return cached ? { symbol, candles: cached.candles, meta: cached.meta, source: 'cache' } : { symbol, error: 'NO_CACHE' };
   let candles = null, meta = null, source = 'full';
@@ -88,6 +90,12 @@ export async function updateIntraday(store, symbol, { keepSessions = 60, offline
       return { symbol, error: r.error };
     }
     candles = r.candles; meta = r.meta;
+    // keep the older archive when the fresh 60 days overlap it and agree (no split/bonus re-basing);
+    // with no overlap a split could hide in the gap, so the old candles are dropped (safe side)
+    if (cached?.candles?.length) {
+      const m = mergeCandles(cached.candles, r.candles, tKey);
+      if (m.ok && m.overlap > 0) { candles = m.candles; source = 'full+archive'; }
+    }
   }
   const dates = [...new Set(candles.map(dayKey))];
   if (dates.length > keepSessions) {

@@ -22,6 +22,8 @@ import { saveSession, journalSummary } from './journal.js';
 import { comparableSessions } from '../../public/js/session-outcomes.js';
 import { researchMarket, chartResearch } from './chart-research.js';
 import { trialKey } from './paper-account.js';
+import { applySwingChecks, swingEvidence } from './swing-checks.js';
+import { deepPicks } from './deep-picks.js';
 
 export const RESULTS_FILE = path.join(DATA_DIR, 'results', 'latest.json');
 export const MODEL_FILE = path.join(DATA_DIR, 'results', 'model.json');
@@ -698,6 +700,11 @@ export async function runScan({ settings, mode = 'full', onProgress = () => {}, 
     }
   }
   buys.sort((a, b) => b.score - a.score);
+  // only rules that still work and picks that are safe to hold stay picks; the rest is research
+  progress(0.77, 'Checking swing picks (rule record, results dates, circuit bands)');
+  const swingChecked = await applySwingChecks(buys, { aggByKey: swingAgg, store, settings, today: istParts(nowMs).date, offline, simulate, nowMs });
+  buys.length = 0; buys.push(...swingChecked.picks);
+  const swingResearch = swingChecked.research;
   running.sort((a, b) => b.rNow - a.rNow);
   exits.sort((a, b) => b.severity - a.severity || a.ratingScore - b.ratingScore);
 
@@ -780,11 +787,11 @@ export async function runScan({ settings, mode = 'full', onProgress = () => {}, 
     strategies: {
       swing: SWING_STRATEGIES.map((s) => ({
         key: s.key, name: s.name, family: s.family, side: s.side, rule: s.rule, recommended: !!s.recommended, why: s.why || null,
-        stats: compactStats(swingAgg[s.key].stats), recent: compactStats(swingAgg[s.key].recent), status: swingAgg[s.key].status, byYear: swingAgg[s.key].byYear,
+        stats: compactStats(swingAgg[s.key].stats), recent: compactStats(swingAgg[s.key].recent), status: swingAgg[s.key].status, byYear: swingAgg[s.key].byYear, evidence: swingEvidence(swingAgg[s.key]),
       })),
       intraday: INTRADAY_STRATEGIES.map((s) => ({ key: s.key, name: s.name, family: s.family, side: s.side, rule: s.rule, stats: intraday.priors[s.key], status: intraday.audit.current[s.key]?.label || 'Limited history' })),
     },
-    swing: { buys, running, exits },
+    swing: { buys, running, exits, research: swingResearch },
     intraday,
     stocks,
     scorecard: card,
@@ -793,6 +800,9 @@ export async function runScan({ settings, mode = 'full', onProgress = () => {}, 
     simulatedAt: simulate ? new Date(nowMs).toISOString() : null,
     fetch: { ...yahooStats },
   };
+  // deep analysis of the strongest candidates: news, fundamentals, NSE lists, odds → suggestions and alerts
+  progress(0.97, 'Deep analysis: news, fundamentals and NSE checks for the strongest stocks');
+  results.deep = await deepPicks(results, { store, settings, offline, simulate, nowMs, progress: (k, n) => progress(0.97 + 0.02 * (k / n), `Deep analysis ${k + 1}/${n}`) }).catch(() => null);
   await writeJson(RESULTS_FILE, results);
   log(`Scan complete in ${results.durationSec}s: ${recs.length} stocks, ${buys.length} buy setups, ${exits.length} exit alerts, ${intraday.signals.length} intraday signals.`);
   progress(1, 'Done');

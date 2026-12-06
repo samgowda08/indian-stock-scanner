@@ -64,25 +64,25 @@ export function parseFeed(xml, nowMs = Date.now(), { name = null, symbol = null 
   return items.sort((a, b) => b.time.localeCompare(a.time));
 }
 
-/** Headlines from the last ~3 days for one stock. Offline: cache only. */
-export async function stockNews(symbol, name, { offline = false, nowMs = Date.now(), request = fetch } = {}) {
-  const file = path.join(DIR, `s_${encodeURIComponent(symbol)}.json`);
+/** Headlines from the last `days` days for one stock. Offline: cache only. */
+export async function stockNews(symbol, name, { offline = false, nowMs = Date.now(), request = fetch, days = 3, max = 8, show = 5 } = {}) {
+  const file = path.join(DIR, `s_${encodeURIComponent(symbol)}${days === 3 ? '' : `_${days}d`}.json`);
   const cached = await readJson(file);
-  if (cached && (offline || nowMs - cached.fetchedAt < TTL_MS)) return summarize(cached.items, nowMs);
-  if (offline) return cached ? summarize(cached.items, nowMs) : null;
+  if (cached && (offline || nowMs - cached.fetchedAt < TTL_MS)) return summarize(cached.items, nowMs, show);
+  if (offline) return cached ? summarize(cached.items, nowMs, show) : null;
   const cool = await readJson(COOLDOWN_FILE);
-  if (cool && nowMs < cool.until) return cached ? summarize(cached.items, nowMs) : null;
+  if (cool && nowMs < cool.until) return cached ? summarize(cached.items, nowMs, show) : null;
   try {
     const phrase = searchName(name, symbol);
-    const q = encodeURIComponent(`"${phrase}" when:3d`);
+    const q = encodeURIComponent(`"${phrase}" when:${days}d`);
     const res = await request(`https://news.google.com/rss/search?q=${q}&hl=en-IN&gl=IN&ceid=IN:en`, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(15000) });
     if (res.status === 429) { await writeJson(COOLDOWN_FILE, { until: nowMs + COOLDOWN_MS }); throw new Error('rate limited'); }
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const items = parseFeed(await res.text(), nowMs, { name: phrase === symbol ? null : phrase, symbol }).slice(0, 8);
+    const items = parseFeed(await res.text(), nowMs, { name: phrase === symbol ? null : phrase, symbol }).slice(0, max);
     await writeJson(file, { symbol, fetchedAt: nowMs, items });
-    return summarize(items, nowMs);
+    return summarize(items, nowMs, show);
   } catch {
-    return cached ? summarize(cached.items, nowMs) : null; // news is optional; never fail a scan over it
+    return cached ? summarize(cached.items, nowMs, show) : null; // news is optional; never fail a scan over it
   }
 }
 
@@ -99,9 +99,62 @@ export async function newsFor(pairs, { offline = false, nowMs = Date.now(), max 
   return out;
 }
 
-function summarize(items, nowMs) {
-  // tags are recomputed from the headline so cached items follow the current rules
-  const fresh = items.map((i) => ({ ...i, tags: tagsFor(i.title), ageHours: Math.round((nowMs - Date.parse(i.time)) / 36e5 * 10) / 10 }));
+function summarize(items, nowMs, show = 5) {
+  // tags and sentiment are recomputed from the headline so cached items follow the current rules
+  const fresh = items.map((i) => ({ ...i, tags: tagsFor(i.title), sentiment: headlineSentiment(i.title), ageHours: Math.round((nowMs - Date.parse(i.time)) / 36e5 * 10) / 10 }));
   const event = fresh.find((i) => i.ageHours <= 24 && i.tags.some((t) => EVENT_TAGS.has(t)));
-  return { items: fresh.slice(0, 5), eventRisk: event ? `${event.tags.find((t) => EVENT_TAGS.has(t))} news in the last 24 h` : null };
+  return { items: fresh.slice(0, show), sentiment: newsMood(fresh), eventRisk: event ? `${event.tags.find((t) => EVENT_TAGS.has(t))} news in the last 24 h` : null };
+}
+
+// ---- headline sentiment (finance-specific, India wording). Each match adds its weight; the
+// headline score is clamped to −1…+1. Deliberately simple and transparent: every phrase that moved
+// the score is shown on the page.
+const SENTIMENT = [
+  [1, /\b(bags?|bagged|wins?|won|secures?|secured|receives?|received|gets?)\b[^.]*?\b(orders?|contracts?|deals?|mandates?)\b/i],
+  [1, /\b(net profit|profit|pat|revenue|earnings|ebitda|sales|margins?)s? (rises?|rose|jumps?|jumped|surges?|surged|soars?|grows?|grew|climbs?|up \d|increases?|doubles?)/i],
+  [1, /\bbeats? (estimates|expectations|street|forecasts?)\b/i],
+  [1, /\b(upgrades?|upgraded)\b/i],
+  [1, /\b(raises?|raised|hikes?|hiked) [^.]*?target\b|\btarget (price )?(raised|hiked|upgraded|increased)\b/i],
+  [0.7, /\brecord (high|profit|revenue|sales|orders?|order book|quarter)\b/i],
+  [0.7, /\b(buy-?back|bonus issue|special dividend)\b/i],
+  [0.7, /\b(rall(y|ies|ied)|surges?|surged|soars?|soared|zooms?|skyrockets?|hits? (52-week|record|all-time) high|upper circuit)\b/i],
+  [0.5, /\b(approval|approves|approved|nod|clearance|licen[cs]e granted)\b/i],
+  [0.5, /\b(acquires?|acquisition|stake (buy|purchase)|expansion|capacity addition|new plant)\b/i],
+  [0.7, /\b(outperform|overweight|buy rating|strong buy|initiates? [^.]* buy)\b/i],
+  [-1, /\b(net profit|profit|pat|revenue|earnings|ebitda|sales|margins?)s? (falls?|fell|declines?|declined|drops?|dropped|slumps?|slumped|plunges?|plunged|down \d|shrinks?|contracts?|halves|dips?)/i],
+  [-1, /\bmiss(es|ed)? (estimates|expectations|street|forecasts?)\b/i],
+  [-1, /\b(downgrades?|downgraded)\b/i],
+  [-1, /\b(cuts?|lowers?|slashes?) [^.]*?target\b|\btarget (price )?(cut|lowered|slashed|reduced)\b/i],
+  [-1, /\b(net )?loss(es)? (widens?|widened|of rs|at rs|reported)\b|\bposts? (a )?loss\b/i],
+  [-1, /\b(penalty|penalised|penalized|fined|fine of|show[- ]cause)\b/i],
+  [-1, /\b(probe|raids?|searches|fraud|scam|investigation|forensic audit|whistle-?blower)\b/i],
+  [-1, /\b(default(s|ed)?|insolvency|nclt|bankrupt(cy)?|ibc)\b/i],
+  [-1, /\bsebi (order|bars?|bans?|penal|restrains?)/i],
+  [-0.7, /\b(plunges?|plunged|slumps?|slumped|tanks?|tanked|crash(es|ed)?|tumbles?|tumbled|sinks?|sank|hits? 52-week low|lower circuit|falls? \d+%)/i],
+  [-0.7, /\b(underperform|underweight|sell rating|reduce rating|sell call)\b/i],
+  [-0.5, /\b(resigns?|resigned|resignation|quits?|steps down)\b/i],
+  [-0.5, /\b(pledge[ds]?|pledging|invocation)\b/i],
+  [-0.5, /\b(strike|fire|blast|recall|shutdown|halts?|halted|outage|cyber ?attack)\b/i],
+];
+
+/** One headline → { score: −1…+1, words: [matched phrases] } */
+export function headlineSentiment(title) {
+  let score = 0;
+  const words = [];
+  for (const [w, re] of SENTIMENT) { const m = re.exec(title); if (m) { score += w; words.push(m[0]); } }
+  return { score: Math.max(-1, Math.min(1, Math.round(score * 100) / 100)), words };
+}
+
+/** Recency-weighted mood of a stock's headlines (weight halves about every 2 days). */
+export function newsMood(items) {
+  let wsum = 0, ssum = 0, pos = 0, neg = 0;
+  for (const i of items) {
+    const s = i.sentiment ?? headlineSentiment(i.title);
+    const w = Math.exp(-Math.max(0, i.ageHours ?? 0) / 70);
+    wsum += w; ssum += w * s.score;
+    if (s.score > 0) pos++; else if (s.score < 0) neg++;
+  }
+  const score = wsum ? Math.round((ssum / wsum) * 100) / 100 : 0;
+  const label = !items.length ? 'No news' : score >= 0.25 ? 'Positive' : score <= -0.25 ? 'Negative' : pos && neg ? 'Mixed' : 'Neutral';
+  return { score, label, positive: pos, negative: neg, total: items.length };
 }

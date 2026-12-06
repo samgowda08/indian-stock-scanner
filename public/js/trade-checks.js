@@ -71,3 +71,32 @@ export function dealsCard(tp, card, goStock) {
     }),
     h('p', { class: 'small muted' }, 'Information, not a signal: a big buyer can still be wrong, and some deals are internal transfers.'));
 }
+
+// ---- swing picks: checks summary in the table, and the research-only list with reasons
+const ICON = { stop: '⛔', warn: '⚠', ok: '✔' };
+
+export function swingChecksCell(r) {
+  if (!r.checks) return h('span', { class: 'muted small' }, '—');
+  const warns = r.checks.filter((c) => c.level === 'warn');
+  const tm = r.timeMachine && !r.timeMachine.error ? r.timeMachine : null;
+  return h('details', { class: 'small swing-checks' },
+    h('summary', null, warns.length ? badge(`⚠ ${warns.length} warning${warns.length > 1 ? 's' : ''}`, 'warn') : badge('✔ checks passed', 'buy')),
+    h('ul', { class: 'plain tm-checks' }, r.checks.map((c) => h('li', { class: `lv-${c.level}` }, `${ICON[c.level]} `, c.text))),
+    tm ? h('div', { class: 'muted' }, `Time Machine, ${tm.days}-day hold with the initial stop: ${fmt.num(tm.stopFirst, 1)}% stopped, ${fmt.num(tm.reach1R, 1)}% reach 1R, ${fmt.num(tm.reach2R, 1)}% reach 2R, ${fmt.r(tm.avgR)} average after costs (${fmt.int(tm.replays)} replays, seed ${tm.seed}).`) : null,
+    h('div', { class: 'muted' }, `Results dates: ${r.eventsChecked || '—'}.`));
+}
+
+export function swingResearchCard(rows, card, goStock) {
+  if (!rows?.length) return null;
+  return h('div', { class: 'section' }, card(`Research only, not picks (${rows.length})`, 'the setup fired, but a hard check failed',
+    h('p', { class: 'small muted' }, 'These are shown so you can see why they were left out. Do not trade them as picks.'),
+    dataTable({
+      columns: [
+        { key: 'symbol', label: 'Stock', render: (r) => h('a', { class: 'sym', href: `#/stock/${encodeURIComponent(r.symbol)}` }, r.symbol) },
+        { key: 'strategy', label: 'Setup' },
+        { key: 'entry', label: 'Entry', num: true, render: (r) => fmt.inr(r.entry) },
+        { key: 'why', label: 'Why not a pick', sortable: false, render: (r) => h('ul', { class: 'plain small', style: { whiteSpace: 'normal', maxWidth: '560px' } },
+          r.checks.filter((c) => c.level === 'stop').map((c) => h('li', { class: 'lv-stop' }, `⛔ ${c.text}`))) },
+      ], rows, sortKey: 'score', onRow: (r) => goStock(r.symbol),
+    })));
+}

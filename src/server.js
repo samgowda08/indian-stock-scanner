@@ -33,6 +33,8 @@ import { TradingCalendar, loadHolidayConfig } from './lib/calendar.js';
 import { stockDetail } from './lib/detail.js';
 import { stockFilings } from './lib/filings.js';
 import { analyzeIdea, parseTime, OPEN as MKT_OPEN, OR_DONE, LAST_ENTRY } from './lib/idea-check.js';
+import { analyzeDeep } from './lib/deep-analysis.js';
+const deepCache = new Map(); // symbol → { at, data } for 20 minutes
 import { verifySnapshot } from './lib/exchange-closes.js';
 import { UNIVERSES } from './lib/universe.js';
 import { hasPassword, setPassword, isRemote, isLoggedIn, tryLogin, logout, LOGIN_PAGE } from './lib/auth.js';
@@ -316,6 +318,16 @@ async function handle(req, res) {
     const symbol = url.searchParams.get('symbol') || '';
     if (!SYMBOL_RE.test(symbol) || !results?.stocks.some(s => s.s === symbol)) return sendJson(req, res, { error:'Unknown stock' }, 404);
     return sendJson(req, res, await stockFilings(symbol));
+  }
+  if (p === '/api/deep' && req.method === 'GET') {
+    // deep analysis of one stock: news, fundamentals, NSE lists, model, odds → stance, plan, alerts
+    const symbol = (url.searchParams.get('symbol') || '').toUpperCase();
+    if (!SYMBOL_RE.test(symbol) || !results?.stocks.some((s) => s.s === symbol)) return sendJson(req, res, { error: 'Unknown stock' }, 404);
+    const hit = deepCache.get(symbol);
+    if (hit && Date.now() - hit.at < 20 * 60e3 && hit.basis === results.generatedAt) return sendJson(req, res, hit.data);
+    const data = await analyzeDeep(symbol, { store, results, settings: loadSettings() });
+    if (!data.error) { if (deepCache.size > 100) deepCache.delete(deepCache.keys().next().value); deepCache.set(symbol, { at: Date.now(), basis: results.generatedAt, data }); }
+    return sendJson(req, res, data, data.error ? 400 : 200);
   }
   if (p === '/api/timemachine' && req.method === 'GET') {
     // on-demand Time Machine + capital-protection checks for any intraday idea (never places orders)

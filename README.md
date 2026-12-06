@@ -28,6 +28,8 @@ second copy, has no time limit and restarts itself if it crashes. Just open http
 
 - Log: `logs\server.log` in this folder (every scan start/finish and any error).
 - Reinstall: `.\install-schedule.ps1` · Remove: `.\install-schedule.ps1 -Uninstall`
+- Restart with the latest code: double-click **`restart.cmd`**. It asks first if a scan is
+  running, waits for the server, then checks the remote link. `restart.cmd -Force` skips the question.
 - Keep the PC awake during market hours — sleep pauses the scanner (it catches up on wake).
 - While the task is running, `start.cmd` will report that port 4500 is in use; that is expected.
 
@@ -116,6 +118,99 @@ Every ENTER NOW idea also gets these checks. The app **never places orders**.
   a line on any idea whose stock appears.
 
 A replay (`--at`) shows no news or deals, so that nothing from after that moment leaks in.
+
+### Deep analysis (stock page + Today's trades)
+
+Each stock page opens with a **Deep analysis** that follows the India market-analyst workflow from
+[claude-trading-skills-india](https://github.com/Shubhamkumartrichy/claude-trading-skills-india). After
+every full scan, the 12 strongest candidates (swing picks first, then liquid leaders in a clean
+uptrend) are analysed. They appear on Today's trades as **Deep-analysis suggestions** with alerts.
+
+| Reading | Source |
+|---|---|
+| Trend on 3 timeframes, weekly vs 50-week average | daily candles |
+| Relative strength vs the market and NIFTY | scan |
+| Prediction model, next session and 5 days, shown with its measured accuracy (AUC) | scan |
+| Technical rating | scan |
+| Time Machine: 10,000 replays of a 15-day hold from the trigger | the stock's own last 2 years |
+| News sentiment: 7 days of headlines naming the company, scored on finance wording; the matched phrases are shown | Google News |
+| Fundamentals: ROCE/ROE, cash conversion, debt, 5-year sales/profit growth, latest quarter, shareholding, red flags | Screener.in company page (allowed by its robots.txt), cached a day |
+| Institutions: FII / DII / promoter change over 4 quarters | Screener.in shareholding |
+| Market regime, breadth, India VIX, FII/DII cash flows | scan, NSE |
+| Over-extension: ATRs from the 20-EMA, RSI | daily candles |
+
+**Hard vetoes → AVOID** whatever the score:
+- NSE surveillance (ASM / GSM);
+- non-EQ series;
+- a 2% or 5% circuit band;
+- results inside the hold;
+- results or regulator news in the last 24 h;
+- strongly negative news;
+- severe fundamental flags (promoters selling, a loss quarter, a profit collapse, micro cap).
+
+High debt and low cash conversion are cautions only, because the consolidated accounts of groups with a lending arm distort them.
+
+**BUY** needs the weight of evidence ≥ +0.35, ≥ 60% of readings agreeing and non-negative Time Machine
+odds. It is capped to **WATCH** when the model, the odds or the news strongly disagree. At most 2 BUY
+calls per sector. Every BUY comes with a plan:
+- buy only above the last day's high;
+- 2-ATR stop (≤ 10%);
+- 2R/3R targets;
+- trail to the 20-EMA after 1R;
+- capital-protection size.
+
+The weight of evidence is labelled as such and is not a probability. The only probability shown is the model's, next to its measured accuracy.
+
+New BUY alerts, and risk alerts on picks and open swing positions (including results within 7 days), appear on the page. They also arrive as desktop notifications while the app is open.
+
+Not used: TradingView, Trendlyne and Ticker have no public data access, so their data is not fetched. Promoter pledge is not on Screener's public page.
+
+### Watchlist, not proven (Today's trades)
+
+When no intraday rule has a profitable record after costs, the main lists stay empty on purpose.
+To still walk in with a written plan, Today's trades also shows a **Watchlist, not proven** for the
+session: the plan for today before 09:30 and during the session (until 13:30), and for the next
+session after the close and on holidays.
+
+- **Candidates:** the liquid intraday universe, only in the direction of a clean daily trend (20-EMA vs
+  50-EMA, close on the right side of the 50-EMA). They are ranked by model outlook, technical
+  rating, trend strength, narrow CPR / NR7, market regime and daily range. The top 10 per side are
+  checked, and each card lists why the stock was chosen.
+- **Plan per stock:** a 5-minute close beyond yesterday's high (BUY) or low (SHORT) after 09:30, with
+  volume and VWAP on its side. Don't chase beyond 0.25× ATR. Stop 0.3× ATR (SL-M, placed at once).
+  Book part at 1R and trail the rest. Cancel if not triggered by 13:30, and square off by 15:15.
+  Quantity is the capital-protection size (≤ 0.5% risk).
+- **Verdict per stock:** the same checks as the stock-page Time Machine. These are 10,000 replays of
+  that exact trigger, the NSE series / circuit band / F&O ban, distance from the previous close,
+  charges, liquidity, results board meetings on the day and fresh results or regulator news.
+  ✔ FAVOURABLE ideas are the only ones to consider. ⚠ MARGINAL is watch-only. ⛔ SKIP is listed with
+  the reason.
+
+It is not a validated signal and is labelled that way on the page.
+
+### Swing picks must earn their place
+
+A swing BUY setup is only shown as a pick when all of these hold. Otherwise it is listed under
+**Research only, not picks** on the Swing page, with the reason.
+
+- **The rule still works.** Across the universe, the rule needs at least 100 trades in the last
+  12 months, with average R above 0 and profit factor ≥ 1.20. Its 5-year average R must also be
+  positive. A rule that worked in 2023 but has been flat since does not give picks.
+- **No results during the hold.** NSE's event calendar and the company's board-meeting feed are
+  checked. A results board meeting within the rule's typical holding period moves the pick to
+  research. Other board meetings (fund raising, dividend) give a warning. If the calendar cannot be
+  loaded, a warning says so.
+- **Safe to exit.** A circuit band of 5% or less moves the pick to research; 10% or 20% bands, the
+  F&O ban period and stops more than 10% away are warnings.
+
+Each pick also shows a multi-day **Time Machine**: 10,000 replays of the typical hold, built from the
+stock's own last 2 years of daily candles, with the initial stop. It does not simulate the Supertrend
+trailing exit, so it can only warn, not veto. **Qty** is the capital-protection size: the lower of your
+risk setting and 0.5% of capital, with no leverage for delivery.
+
+5-minute candles are kept for up to 500 sessions (~2 years) instead of Yahoo's 60 days. The
+intraday evidence therefore grows every day, and a strategy can qualify once its record really
+supports it. The Time Machine replays the most recent 120 sessions.
 
 ### Time Machine on any stock (stock page)
 

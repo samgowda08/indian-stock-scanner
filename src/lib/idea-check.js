@@ -47,6 +47,7 @@ export function judge(c) {
     else if (band <= 5) stop(`${band}% circuit band: the stock can lock at its limit with no buyers (or sellers). Then your stop-loss cannot execute and you cannot exit.`);
     else warn(`${band}% circuit band (${inr(lo)}–${inr(hi)}). A move to the limit can freeze the stock and your stop may not fill.`);
   } else if (facts.listing && band == null) ok('No fixed circuit band (F&O stock; NSE uses dynamic price bands that widen in steps).');
+  if (facts.surveillance) stop(`Under NSE surveillance: ${facts.surveillance.list} ${facts.surveillance.stage} (${facts.surveillance.desc}). Higher margins, thin liquidity and exits that can take days.`);
   if (facts.inBan) stop(`In the F&O ban period (${facts.banDate}): open interest is above 95% of the market-wide limit. That means crowded speculation and violent moves. Not for your last capital.`);
   if (side === -1) {
     if (settings.allowShort === false) stop('Short selling is switched off in your Settings.');

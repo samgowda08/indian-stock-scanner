@@ -25,12 +25,13 @@ export function rng(seed) {
 }
 
 /** Candle shapes by time of day from complete sessions BEFORE `beforeDate` (never the day itself). */
-export function buildPool(prep, beforeDate) {
+export const MAX_POOL_SESSIONS = 120; // ~6 months: enough candles, still the stock's current behaviour
+export function buildPool(prep, beforeDate, maxSessions = MAX_POOL_SESSIONS) {
   const { X, sessions } = prep;
   const pool = new Map();
   let used = 0;
-  for (const s of sessions) {
-    if (s.date >= beforeDate || s.end - s.start + 1 < MIN_BARS) continue;
+  const full = sessions.filter((s) => s.date < beforeDate && s.end - s.start + 1 >= MIN_BARS).slice(-maxSessions);
+  for (const s of full) {
     used++;
     for (let i = s.start + 1; i <= s.end; i++) {
       const pc = X.c[i - 1];
@@ -168,4 +169,59 @@ export function stressRun(samples, { riskPct = 1, trades = 20, runs = 5000, seed
   const p = (x) => Math.round((x / runs) * 1000) / 10;
   const chg = (q) => Math.round((pct(sorted, q) - 1) * 1000) / 10;
   return { trades, runs, riskPct, medianPct: chg(0.5), worst5Pct: chg(0.05), best5Pct: chg(0.95), dd10: p(dd10), dd20: p(dd20), streak4: p(streak4) };
+}
+
+/**
+ * Swing Time Machine: hold for `hold` trading days with the initial stop, each day drawn at random
+ * from this stock's own daily candles (shape relative to the previous close) over its last
+ * `lookback` sessions before `beforeDate`. Exit = stop (checked first, gaps exit at the open) or the
+ * close of the last day. The real swing exit trails a Supertrend, which this does not simulate,
+ * so treat it as a check on volatility vs stop width and drift, not as the strategy's record.
+ */
+export function replayDays({ candles, beforeDate, side = 1, entry, stop, hold = 20, costPct = 0.35, replays = REPLAYS, seed = SEED, lookback = 500 }) {
+  const risk = side * (entry - stop);
+  if (!(risk > 0) || !(entry > 0)) return { error: 'The stop is on the wrong side of the entry.' };
+  const past = candles.filter((b) => istDate(b.t) < beforeDate).slice(-(lookback + 1));
+  const shapes = [];
+  for (let i = 1; i < past.length; i++) {
+    const pc = past[i - 1].c;
+    if (pc > 0 && past[i].o > 0) shapes.push([past[i].o / pc, past[i].h / pc, past[i].l / pc, past[i].c / pc]);
+  }
+  if (shapes.length < 120) return { error: `Only ${shapes.length} past daily candles (needs 120).` };
+  const cost = costPct / 100;
+  const rand = rng(seed);
+  const t1 = entry + side * risk, t2 = entry + 2 * side * risk;
+  let stopped = 0, hit1 = 0, hit2 = 0, green = 0, sumR = 0;
+  const exits = new Float64Array(replays);
+  for (let r = 0; r < replays; r++) {
+    let fav = entry, exit = null, prev = entry;
+    for (let k = 0; k < hold; k++) {
+      const [oR, hR, lR, cR] = shapes[Math.floor(rand() * shapes.length)];
+      const base = k === 0 ? entry / oR : prev;
+      const o = k === 0 ? entry : base * oR, h = base * hR, l = base * lR, c = base * cR;
+      if (k > 0 && side * (o - stop) <= 0) { exit = o; break; }
+      if (side === 1 ? l <= stop : h >= stop) { exit = stop; break; }
+      fav = side === 1 ? Math.max(fav, h) : Math.min(fav, l);
+      prev = c;
+    }
+    const wasStopped = exit !== null;
+    if (!wasStopped) exit = prev;
+    if (wasStopped) stopped++;
+    if (side * (fav - t1) >= 0) hit1++;
+    if (side * (fav - t2) >= 0) hit2++;
+    const R = (side * (exit - entry) - cost * entry) / risk;
+    if (R > 0) green++;
+    sumR += R;
+    exits[r] = exit;
+  }
+  const sorted = Array.from(exits).sort((a, b) => a - b);
+  const avgR = sumR / replays;
+  const p = (x) => Math.round((x / replays) * 1000) / 10;
+  return {
+    replays, seed, days: hold, sessions: shapes.length,
+    stopFirst: p(stopped), reach1R: p(hit1), reach2R: p(hit2), green: p(green),
+    avgR: Math.round(avgR * 1000) / 1000,
+    close: { p5: round2(pct(sorted, 0.05)), median: round2(pct(sorted, 0.5)), p95: round2(pct(sorted, 0.95)) },
+    verdict: verdictFor(avgR),
+  };
 }

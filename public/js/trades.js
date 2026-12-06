@@ -4,6 +4,7 @@
 import { h, fmt, delta, dateLabel, istTime, outlookBadge, badge, gradeBadge, statusBadge, dataTable, symCell, sizePosition } from './util.js';
 import { timeMachineBlock, riskBlock, newsBlock, dealsCard } from './trade-checks.js';
 import { openInTimeMachine } from './timemachine-panel.js';
+import { deepSuggestionsCard } from './deep-panel.js';
 
 const tmButton = (symbol, side, entry, stop) => (entry && stop ? h('div', { class: 'toolbar' }, h('button', { class: 'btn btn-sm', type: 'button', onclick: () => openInTimeMachine({ symbol, side, entry, stop }) }, 'Test in Time Machine →')) : null);
 
@@ -115,6 +116,52 @@ function planCard(i, settings, state) {
   return h('article', { class: `idea ${i.side === 1 ? 'buy' : 'short'} plan` }, head, what, levels(lv), evidence(i.evidence, extra, i.setup), newsBlock(i), tmButton(i.symbol, i.side, entry, stop));
 }
 
+// ---- Watchlist, not proven: best-aligned stocks with a full if-then plan and a verdict
+const VERDICT_BADGE = { FAVOURABLE: ['✔ FAVOURABLE', 'buy'], MARGINAL: ['⚠ MARGINAL', 'warn'], SKIP: ['⛔ SKIP', 'sell'] };
+const ICONS = { stop: '⛔', warn: '⚠', ok: '✔' };
+function watchCard(w, live) {
+  const [vt, vc] = VERDICT_BADGE[w.verdict] || ['?', ''];
+  const tm = w.timeMachine && !w.timeMachine.error ? w.timeMachine : null;
+  return h('article', { class: `idea ${w.side === 1 ? 'buy' : 'short'} plan watch-idea` },
+    h('header', null, actionTag(w.side),
+      h('a', { class: 'idea-sym', href: `#/stock/${encodeURIComponent(w.symbol)}` }, w.symbol),
+      h('span', { class: 'muted small' }, w.name), h('span', { class: 'spacer' }), badge(vt, vc), h('span', { class: 'num small muted' }, ` ${w.score}`)),
+    h('ol', { class: 'watch-plan small' }, w.plan.map((t) => h('li', null, t))),
+    levels([
+      ['Trigger', fmt.inr(w.trigger), w.side === 1 ? "yesterday's high" : "yesterday's low"],
+      ["Don't chase beyond", fmt.inr(w.chase)],
+      ['Stop-loss', fmt.inr(w.stop), `${fmt.num(w.riskPct)}% away`, 'bad'],
+      ['Objectives', `${fmt.inr(w.t1)} / ${fmt.inr(w.t2)}`, '1R / 2R'],
+      ['Qty', fmt.int(w.qty), `${w.protectRiskPct}% risk · max loss ₹${fmt.int(w.maxLoss)}`],
+      live && w.ltp != null ? ['Now', fmt.inr(w.ltp), w.triggered ? 'at / through the trigger' : `${fmt.num(w.distancePct)}% to go`] : null,
+    ]),
+    tm ? h('div', { class: 'small' }, h('strong', null, 'Time Machine: '), `${tm.verdict}. ${fmt.num(tm.stopFirst, 1)}% stopped, ${fmt.num(tm.reach1R, 1)}% reach 1R, ${fmt.num(tm.green, 1)}% in profit at 15:15, ${fmt.r(tm.avgR)} average after costs (entry ${w.entryTime}, ${tm.sessions} sessions).`)
+      : h('div', { class: 'small muted' }, `Time Machine could not run: ${w.timeMachine?.error || 'no data'}`),
+    h('details', { class: 'small' }, h('summary', null, `Checks and why this stock (${w.checks.filter((c) => c.level !== 'ok').length} flagged)`),
+      h('ul', { class: 'plain tm-checks' }, w.checks.map((c) => h('li', { class: `lv-${c.level}` }, `${ICONS[c.level]} `, c.text))),
+      h('div', { class: 'muted' }, 'Chosen because: ', w.why.join(' · '))),
+    newsBlock(w),
+    h('div', { class: 'toolbar' }, h('button', { class: 'btn btn-sm', type: 'button', onclick: () => openInTimeMachine({ symbol: w.symbol, side: w.side, entry: w.trigger, stop: w.stop }) }, 'Test in Time Machine →')));
+}
+
+function watchlistSection(tp) {
+  const wl = tp.watchlist;
+  if (!wl) return null;
+  const live = tp.state === 'LIVE' || tp.state === 'OPENING';
+  const show = wl.items.filter((w) => w.verdict !== 'SKIP');
+  const skipped = wl.items.filter((w) => w.verdict === 'SKIP');
+  const fav = show.filter((w) => w.verdict === 'FAVOURABLE').length;
+  return h('section', { class: 'card watchlist-card' },
+    h('div', { class: 'card-head' }, h('h2', null, `Watchlist, not proven · ${dateLabel(wl.date)}`), h('span', { class: 'hint' }, `${fav} favourable · ${show.length - fav} marginal · ${skipped.length} skipped`)),
+    h('div', { class: 'note warn small' }, h('strong', null, 'Not a validated signal. '),
+      "None of the app's intraday rules has a profitable record after costs yet, so these are the best-aligned stocks with a complete written plan. ",
+      'Consider only ✔ FAVOURABLE ideas, at the capital-protection size shown, and only if the trigger really happens. Treat MARGINAL as watch-only. Expect losing trades; never average down.'),
+    show.length ? h('div', { class: 'idea-list' }, show.map((w) => watchCard(w, live)))
+      : h('div', { class: 'empty-state' }, wl.items.length ? 'Every candidate failed a hard check. No trade is the professional choice today.' : (live ? 'No new breakout ideas after 13:30.' : 'No stock is in a clean daily trend right now.')),
+    skipped.length ? h('details', { class: 'small' }, h('summary', null, `Skipped (${skipped.length}): why`),
+      h('ul', { class: 'plain' }, skipped.map((w) => h('li', null, h('a', { href: `#/stock/${encodeURIComponent(w.symbol)}` }, w.symbol), ` ${w.action}: `, (w.checks.find((c) => c.level === 'stop') || {}).text || '')))) : null);
+}
+
 function ideaColumn(title, hint, items, render, empty) {
   return h('section', { class: 'card' }, h('div', { class: 'card-head' }, h('h2', null, title), hint ? h('span', { class: 'hint' }, hint) : null),
     items.length ? h('div', { class: 'idea-list' }, items.map(render)) : h('div', { class: 'empty-state' }, empty));
@@ -173,6 +220,10 @@ export function pageTrades(R, state, { pageHead, card, goStock, enableAlertsButt
       sections.push(h('div', { class: 'note' }, "Tomorrow's plan is built from today's final daily candle — it appears after the post-close refresh (~15:40 IST)."));
     }
   }
+  const deepCard = R.simulatedAt ? null : deepSuggestionsCard(R, card, goStock);
+  if (deepCard) sections.push(deepCard);
+  const wls = watchlistSection(tp);
+  if (wls) sections.push(wls);
   if (tp.done.length) {
     sections.push(card(`Done today (${tp.done.length})`, 'every signal and how it ended', dataTable({
       columns: [

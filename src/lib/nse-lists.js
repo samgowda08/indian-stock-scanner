@@ -51,16 +51,20 @@ export function parseBan(csv) {
   return { date: m ? m[1].toUpperCase() : null, symbols };
 }
 
+const parsed = { at: null, map: new Map() };
 export async function nseFacts(symbol, opts = {}) {
   const [sec, ban] = await Promise.all([
     cachedText('sec_list', 'https://nsearchives.nseindia.com/content/equities/sec_list.csv', 12 * 3600e3, opts),
     cachedText('fo_secban', 'https://nsearchives.nseindia.com/content/fo/fo_secban.csv', 3600e3, opts),
   ]);
-  const listing = sec ? parseSecList(sec.text).get(symbol) || null : null;
+  if (sec && parsed.at !== sec.fetchedAt) { parsed.at = sec.fetchedAt; parsed.map = parseSecList(sec.text); } // parse once per download
+  const listing = sec ? parsed.map.get(symbol) || null : null;
   const b = ban ? parseBan(ban.text) : null;
+  const sv = await surveillance(symbol, opts).catch(() => ({ available: false, entry: null }));
   return {
     listing, listAvailable: !!sec, listAsOf: sec ? new Date(sec.fetchedAt).toISOString() : null,
     banAvailable: !!b, banDate: b?.date || null, inBan: b ? b.symbols.has(symbol) : null,
+    survAvailable: sv.available, surveillance: sv.entry,
   };
 }
 
@@ -84,4 +88,54 @@ export function intradayCharges(price, qty) {
   const total = brokerage + stt + txn + sebi + stamp + gst;
   const r = (x) => Math.round(x * 100) / 100;
   return { brokerage: r(brokerage), stt: r(stt), txn: r(txn), sebi: r(sebi), stamp: r(stamp), gst: r(gst), total: r(total), pct: Math.round((total / turnover) * 1e5) / 1e3 };
+}
+
+// ---- surveillance (ASM / GSM) and FII/DII flows (claude-trading-skills-india: market structure, flows)
+async function cachedJson(name, url, ttlMs, { offline = false, nowMs = Date.now() } = {}) {
+  const file = path.join(DIR, `${name}.json`);
+  const cached = await readJson(file);
+  if (cached && (offline || nowMs - cached.fetchedAt < ttlMs)) return cached;
+  if (offline) return cached;
+  try {
+    const res = await fetch(url, { headers: { 'User-Agent': UA, Accept: 'application/json' }, signal: AbortSignal.timeout(15000) });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const out = { fetchedAt: nowMs, data: await res.json() };
+    await writeJson(file, out);
+    return out;
+  } catch {
+    return cached;
+  }
+}
+
+/** ASM/GSM payloads → Map(symbol → { list, stage, desc }). Pure. */
+export function parseSurveillance(asm, gsm) {
+  const out = new Map();
+  for (const [kind, label] of [['longterm', 'Long-term ASM'], ['shortterm', 'Short-term ASM']]) {
+    for (const r of asm?.[kind]?.data || []) if (r.symbol) out.set(r.symbol, { list: label, stage: r.asmSurvIndicator || '', desc: r.survDesc || '' });
+  }
+  for (const r of Array.isArray(gsm) ? gsm : []) if (r.symbol) out.set(r.symbol, { list: 'GSM', stage: r.gsmStage || '', desc: r.survDesc || '' });
+  return out;
+}
+
+const surv = { at: null, map: new Map() };
+/** Is the stock under NSE surveillance? { available, entry|null } */
+export async function surveillance(symbol, opts = {}) {
+  const [a, g] = await Promise.all([
+    cachedJson('asm', 'https://www.nseindia.com/api/reportASM', 6 * 3600e3, opts),
+    cachedJson('gsm', 'https://www.nseindia.com/api/reportGSM', 6 * 3600e3, opts),
+  ]);
+  if (!a || !g) return { available: false, entry: null };
+  const key = `${a.fetchedAt}/${g.fetchedAt}`;
+  if (surv.at !== key) { surv.at = key; surv.map = parseSurveillance(a.data, g.data); }
+  return { available: true, entry: surv.map.get(symbol) || null, asOf: new Date(Math.min(a.fetchedAt, g.fetchedAt)).toISOString() };
+}
+
+/** Latest FII/FPI and DII net cash buying (₹ crore) from NSE. */
+export async function fiiDii(opts = {}) {
+  const r = await cachedJson('fiidii', 'https://www.nseindia.com/api/fiidiiTradeReact', 3 * 3600e3, opts);
+  if (!r || !Array.isArray(r.data)) return null;
+  const pick = (re) => r.data.find((x) => re.test(x.category || ''));
+  const fii = pick(/FII|FPI/i), dii = pick(/DII/i);
+  const n = (x) => (x ? Number(String(x.netValue).replace(/,/g, '')) : null);
+  return { date: fii?.date || dii?.date || null, fiiNetCr: n(fii), diiNetCr: n(dii) };
 }
